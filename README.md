@@ -59,11 +59,11 @@ with `fetch-depth: 0` first so the base branch can be resolved:
 Gates pull requests from external contributors on a maintainer-triaged issue:
 
 1. Looks up the PR author in [`kubeflow/internal-acls` `org.yaml`](https://github.com/kubeflow/internal-acls/blob/master/github-orgs/kubeflow/org.yaml); Kubeflow org admins and members pass without further checks.
-2. Exempts configured bot accounts (`dependabot[bot]` and `copybara-service[bot]` by default).
+2. Exempts configured bot accounts (`dependabot[bot]` and `renovate[bot]` by default).
 3. Requires external contributors to reference a same-repository closing issue (`Fixes #N` on its own line in the PR description, including for PRs targeting release branches) that carries the maintainer admission label (`ready` by default).
-4. When admitted, adds `ok-to-test`, removes `needs-ok-to-test`, and approves pending `action_required` fork workflow runs. Otherwise comments with admission guidance and closes the PR.
+4. When admitted, adds `ok-to-test` and removes `needs-ok-to-test` (and optionally approves pending `action_required` fork workflow runs). Otherwise comments with admission guidance and closes the PR. If maintainers reopen an auto-closed PR, the PR remains open and is admitted without auto-closing again.
 
-Call it as a reusable workflow from `.github/workflows/pr-gate.yaml` in a consuming repository:
+Invoke the composite action from a workflow running on `pull_request_target` in a consuming repository:
 
 ```yaml
 name: PR Gate
@@ -80,15 +80,11 @@ permissions:
 
 jobs:
   pr-gate:
-    uses: kubeflow/testing/.github/workflows/pr-gate.yaml@<commit-sha>
-```
-
-Or invoke the composite action directly inside a job step:
-
-```yaml
-- uses: kubeflow/testing/.github/actions/pr-gate@<commit-sha>
-  with:
-    admission-label: ready
+    runs-on: ubuntu-latest
+    steps:
+      - uses: kubeflow/testing/.github/actions/pr-gate@<commit-sha>
+        with:
+          admission-label: ready
 ```
 
 ## Contributing

@@ -56,7 +56,7 @@ inputs:
     required: false
     default: |
       dependabot[bot]
-      copybara-service[bot]
+      renovate[bot]
   contributing-url:
     description: >
       URL to contribution guidelines included in the default closure comment.
@@ -74,11 +74,11 @@ inputs:
       Whether to approve pending action_required workflow runs for the pull
       request after admission succeeds ("true" or "false").
     required: false
-    default: "true"
+    default: "false"
   python-version:
     description: Python version used to run the helper scripts.
     required: false
-    default: "3.12"
+    default: "3.13"
 
 runs:
   using: composite
@@ -118,7 +118,7 @@ runs:
 
     - name: Set up Python
       if: steps.bot-check.outputs.is_exempt == 'false'
-      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: ${{ inputs.python-version }}
 
@@ -147,6 +147,10 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         GH_TOKEN: ${{ inputs.github-token }}
         PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_ACTION: ${{ github.event.action }}
+        PR_SENDER: ${{ github.event.sender.login }}
       run: |
         set -euo pipefail
 
@@ -169,10 +173,26 @@ runs:
         NEEDS_APPROVAL_LABEL: ${{ inputs.needs-approval-label }}
         CONTRIBUTING_URL: ${{ inputs.contributing-url }}
         CUSTOM_CLOSURE_MESSAGE: ${{ inputs.closure-message }}
+        REOPENED_BY: ${{ steps.membership-check.outputs.reopened_by_maintainer }}
       run: |
         set -euo pipefail
 
         action_root="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)"
+
+        if [[ -n "${REOPENED_BY}" ]]; then
+          echo "::notice::PR #${PR_NUMBER} was reopened by maintainer '${REOPENED_BY}'. Admitting PR and keeping it open."
+          gh pr edit "${PR_NUMBER}" --repo "${GH_REPO}" --add-label "${APPROVED_LABEL}"
+          if [[ -n "${NEEDS_APPROVAL_LABEL}" ]]; then
+            pr_labels="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json labels)"
+            has_needs_approval="$(printf '%s' "${pr_labels}" |
+                jq --arg label "${NEEDS_APPROVAL_LABEL}" -r 'any(.labels[]; .name == $label)')"
+            if [[ "${has_needs_approval}" == "true" ]]; then
+              gh pr edit "${PR_NUMBER}" --repo "${GH_REPO}" --remove-label "${NEEDS_APPROVAL_LABEL}"
+            fi
+          fi
+          echo "::notice::'${APPROVED_LABEL}' label added. CI can now proceed."
+          exit 0
+        fi
 
         if [[ -n "${CUSTOM_CLOSURE_MESSAGE}" ]]; then
           closure_message="${CUSTOM_CLOSURE_MESSAGE}"

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
@@ -243,6 +244,122 @@ class KubeflowMembershipTest(unittest.TestCase):
             with self.subTest(username=username):
                 with self.assertRaises(ValueError):
                     membership.is_kubeflow_member(username)
+
+    def test_find_reopened_by_maintainer(self):
+        members = {'orgadmin', 'jert33'}
+        cases = [
+            (
+                'auto-closed and reopened by admin',
+                [
+                    {'event': 'labeled', 'actor': {'login': 'prow[bot]'}},
+                    {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+                    {'event': 'reopened', 'actor': {'login': 'OrgAdmin'}},
+                ],
+                'OrgAdmin',
+            ),
+            (
+                'auto-closed and reopened by member',
+                [
+                    {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+                    {'event': 'reopened', 'actor': {'login': 'jert33'}},
+                ],
+                'jert33',
+            ),
+            (
+                'auto-closed and reopened by external author',
+                [
+                    {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+                    {'event': 'reopened', 'actor': {'login': 'external'}},
+                ],
+                None,
+            ),
+            (
+                'never closed or reopened',
+                [
+                    {'event': 'labeled', 'actor': {'login': 'prow[bot]'}},
+                    {'event': 'review_requested', 'actor': {'login': 'prow[bot]'}},
+                ],
+                None,
+            ),
+            (
+                'reopened by maintainer then subsequently closed',
+                [
+                    {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+                    {'event': 'reopened', 'actor': {'login': 'OrgAdmin'}},
+                    {'event': 'closed', 'actor': {'login': 'OtherAdmin'}},
+                ],
+                None,
+            ),
+            (
+                'multiple reopen cycles with maintainer last',
+                [
+                    {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+                    {'event': 'reopened', 'actor': {'login': 'external'}},
+                    {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+                    {'event': 'reopened', 'actor': {'login': 'JerT33'}},
+                ],
+                'JerT33',
+            ),
+            (
+                'multiple reopen cycles with external last',
+                [
+                    {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+                    {'event': 'reopened', 'actor': {'login': 'JerT33'}},
+                    {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+                    {'event': 'reopened', 'actor': {'login': 'external'}},
+                ],
+                None,
+            ),
+        ]
+        for name, events, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    membership.find_reopened_by_maintainer(events, members),
+                    expected,
+                )
+
+    def test_check_reopened_by_maintainer_sender_shortcut(self):
+        members = {'orgadmin', 'jert33'}
+        with mock.patch.object(membership.subprocess, 'run') as request:
+            result = membership.check_reopened_by_maintainer(
+                'kubeflow/testing',
+                123,
+                members,
+                action='reopened',
+                sender='OrgAdmin',
+            )
+            self.assertEqual(result, 'OrgAdmin')
+            request.assert_not_called()
+
+    def test_cli_outputs_reopened_by_maintainer_for_external_author(self):
+        events = json.dumps([
+            {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+            {'event': 'reopened', 'actor': {'login': 'OrgAdmin'}},
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        'PR_AUTHOR': 'external',
+                        'GH_REPO': 'kubeflow/testing',
+                        'PR_NUMBER': '1099',
+                        'GITHUB_OUTPUT': str(output),
+                    },
+                ),
+                mock.patch.object(membership.subprocess, 'run') as request,
+                mock.patch('builtins.print'),
+            ):
+                request.side_effect = [
+                    mock.Mock(stdout=ACL),
+                    mock.Mock(stdout=events),
+                ]
+                self.assertEqual(membership.main(), 0)
+            self.assertEqual(
+                output.read_text(),
+                'is_member=false\nreopened_by_maintainer=OrgAdmin\n',
+            )
 
 
 if __name__ == '__main__':

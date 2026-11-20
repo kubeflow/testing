@@ -18,10 +18,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
+from typing import Any
 
 import yaml
 
@@ -70,15 +72,8 @@ def _parse_members(yaml_text: str) -> set[str]:
     return members
 
 
-def is_kubeflow_member(username: str) -> bool:
-    """Check the authoritative ACL, raising on lookup errors.
-
-    Requires gh authenticated through GH_TOKEN or GITHUB_TOKEN.
-    """
-    if not re.fullmatch(LOGIN_PATTERN, username):
-        raise ValueError(
-            'Provide a valid GitHub username for membership lookup.'
-        )
+def fetch_kubeflow_members() -> set[str]:
+    """Fetch and parse member logins from kubeflow/internal-acls org.yaml."""
     try:
         result = subprocess.run(
             [
@@ -97,15 +92,107 @@ def is_kubeflow_member(username: str) -> bool:
         raise RuntimeError(
             'Could not fetch Kubeflow internal-acls membership. Check GitHub access and rerun the workflow.'
         ) from error
-    return username.lower() in _parse_members(result.stdout)
+    return _parse_members(result.stdout)
+
+
+def is_kubeflow_member(
+    username: str, members: set[str] | None = None
+) -> bool:
+    """Check the authoritative ACL, raising on lookup errors.
+
+    Requires gh authenticated through GH_TOKEN or GITHUB_TOKEN.
+    """
+    if not re.fullmatch(LOGIN_PATTERN, username):
+        raise ValueError(
+            'Provide a valid GitHub username for membership lookup.'
+        )
+    if members is None:
+        members = fetch_kubeflow_members()
+    return username.lower() in members
+
+
+def find_reopened_by_maintainer(
+    events: list[dict[str, Any]], members: set[str]
+) -> str | None:
+    """Return the maintainer login who reopened the PR, if any."""
+    last_reopen_actor: str | None = None
+    was_closed = False
+    for event in events:
+        evt = event.get('event')
+        if evt == 'closed':
+            was_closed = True
+            last_reopen_actor = None
+        elif evt == 'reopened' and was_closed:
+            actor = (event.get('actor') or {}).get('login')
+            if actor:
+                last_reopen_actor = actor
+
+    if last_reopen_actor and last_reopen_actor.lower() in members:
+        return last_reopen_actor
+    return None
+
+
+def check_reopened_by_maintainer(
+    repo: str,
+    pr_number: int,
+    members: set[str],
+    action: str = '',
+    sender: str = '',
+) -> str | None:
+    """Check if the pull request was reopened by a maintainer."""
+    if action == 'reopened' and sender and sender.lower() in members:
+        return sender
+
+    try:
+        result = subprocess.run(
+            [
+                'gh',
+                'api',
+                f'repos/{repo}/issues/{pr_number}/events',
+                '--paginate',
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        events = json.loads(result.stdout)
+        if isinstance(events, list):
+            return find_reopened_by_maintainer(events, members)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        pass
+
+    return None
 
 
 def main() -> int:
-    is_member = is_kubeflow_member(os.environ['PR_AUTHOR'])
+    pr_author = os.environ['PR_AUTHOR']
+    members = fetch_kubeflow_members()
+    is_member = is_kubeflow_member(pr_author, members=members)
+
+    reopened_by: str | None = None
+    if not is_member:
+        repo = os.environ.get('GH_REPO', '')
+        pr_number_str = os.environ.get('PR_NUMBER', '')
+        action = os.environ.get('PR_ACTION', '')
+        sender = os.environ.get('PR_SENDER', '')
+        if repo and pr_number_str:
+            try:
+                pr_number = int(pr_number_str)
+                reopened_by = check_reopened_by_maintainer(
+                    repo, pr_number, members, action=action, sender=sender
+                )
+            except ValueError:
+                pass
+
     # Do not emit a negative result when fetching or parsing the ACL fails.
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
         output.write(f'is_member={str(is_member).lower()}\n')
+        if reopened_by:
+            output.write(f'reopened_by_maintainer={reopened_by}\n')
     print(f'Kubeflow internal-acls membership: {is_member}')
+    if reopened_by:
+        print(f'PR reopened by maintainer: {reopened_by}')
     return 0
 
 
