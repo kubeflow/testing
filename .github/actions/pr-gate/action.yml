@@ -173,14 +173,14 @@ runs:
         NEEDS_APPROVAL_LABEL: ${{ inputs.needs-approval-label }}
         CONTRIBUTING_URL: ${{ inputs.contributing-url }}
         CUSTOM_CLOSURE_MESSAGE: ${{ inputs.closure-message }}
-        REOPENED_BY: ${{ steps.membership-check.outputs.reopened_by_maintainer }}
+        REOPENED_BY: ${{ steps.membership-check.outputs.reopened_by_owner || steps.membership-check.outputs.reopened_by_maintainer }}
       run: |
         set -euo pipefail
 
         action_root="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)"
 
         if [[ -n "${REOPENED_BY}" ]]; then
-          echo "::notice::PR #${PR_NUMBER} was reopened by maintainer '${REOPENED_BY}'. Admitting PR and keeping it open."
+          echo "::notice::PR #${PR_NUMBER} was reopened by '${REOPENED_BY}' from OWNERS. Admitting PR and keeping it open."
           gh pr edit "${PR_NUMBER}" --repo "${GH_REPO}" --add-label "${APPROVED_LABEL}"
           if [[ -n "${NEEDS_APPROVAL_LABEL}" ]]; then
             pr_labels="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json labels)"

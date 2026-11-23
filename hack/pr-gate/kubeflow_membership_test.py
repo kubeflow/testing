@@ -46,6 +46,13 @@ orgs:
         - OtherOrgMember
 """
 
+OWNERS_DOC = """
+approvers:
+  - OrgAdmin
+reviewers:
+  - JerT33
+"""
+
 
 class KubeflowMembershipTest(unittest.TestCase):
     def test_lookup_uses_authoritative_admins_and_members_case_insensitively(
@@ -245,11 +252,63 @@ class KubeflowMembershipTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     membership.is_kubeflow_member(username)
 
-    def test_find_reopened_by_maintainer(self):
-        members = {'orgadmin', 'jert33'}
+    def test_parse_owners(self):
+        owners = membership.parse_owners(OWNERS_DOC)
+        self.assertEqual(owners, {'orgadmin', 'jert33'})
+
+    def test_parse_owners_rejects_invalid_yaml_or_format(self):
+        invalid_docs = [
+            '',
+            'not yaml',
+            'approvers: "not a list"',
+            'approvers: [123]',
+            'approvers: ["invalid user!"]',
+            'reviewers: [true]',
+            'other_key: [validuser]',
+            'approvers:\n  - user1\n  - user2\napprovers:\n  - user3\n',
+        ]
+        for doc in invalid_docs:
+            with self.subTest(doc=doc):
+                with self.assertRaises(RuntimeError):
+                    membership.parse_owners(doc)
+
+    def test_fetch_repo_owners_local_and_remote(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owners_file = Path(directory) / 'OWNERS'
+            owners_file.write_text(OWNERS_DOC)
+
+            # Local read via explicit path
+            owners = membership.fetch_repo_owners(
+                'kubeflow/testing', owners_path=str(owners_file)
+            )
+            self.assertEqual(owners, {'orgadmin', 'jert33'})
+
+        # Remote fetch via gh api
+        with mock.patch.object(membership.subprocess, 'run') as request:
+            request.return_value.stdout = OWNERS_DOC
+            owners = membership.fetch_repo_owners(
+                'kubeflow/testing', owners_path='/nonexistent/OWNERS'
+            )
+            self.assertEqual(owners, {'orgadmin', 'jert33'})
+            request.assert_called_once_with(
+                [
+                    'gh',
+                    'api',
+                    'repos/kubeflow/testing/contents/OWNERS',
+                    '--header',
+                    'Accept: application/vnd.github.raw+json',
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+
+    def test_find_reopened_by_owner(self):
+        owners = {'orgadmin', 'jert33'}
         cases = [
             (
-                'auto-closed and reopened by admin',
+                'auto-closed and reopened by approver',
                 [
                     {'event': 'labeled', 'actor': {'login': 'prow[bot]'}},
                     {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
@@ -258,12 +317,20 @@ class KubeflowMembershipTest(unittest.TestCase):
                 'OrgAdmin',
             ),
             (
-                'auto-closed and reopened by member',
+                'auto-closed and reopened by reviewer',
                 [
                     {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
                     {'event': 'reopened', 'actor': {'login': 'jert33'}},
                 ],
                 'jert33',
+            ),
+            (
+                'auto-closed and reopened by non-owner member',
+                [
+                    {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+                    {'event': 'reopened', 'actor': {'login': 'AnotherMember'}},
+                ],
+                None,
             ),
             (
                 'auto-closed and reopened by external author',
@@ -282,7 +349,7 @@ class KubeflowMembershipTest(unittest.TestCase):
                 None,
             ),
             (
-                'reopened by maintainer then subsequently closed',
+                'reopened by owner then subsequently closed',
                 [
                     {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
                     {'event': 'reopened', 'actor': {'login': 'OrgAdmin'}},
@@ -291,7 +358,7 @@ class KubeflowMembershipTest(unittest.TestCase):
                 None,
             ),
             (
-                'multiple reopen cycles with maintainer last',
+                'multiple reopen cycles with owner last',
                 [
                     {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
                     {'event': 'reopened', 'actor': {'login': 'external'}},
@@ -314,30 +381,59 @@ class KubeflowMembershipTest(unittest.TestCase):
         for name, events, expected in cases:
             with self.subTest(name=name):
                 self.assertEqual(
-                    membership.find_reopened_by_maintainer(events, members),
+                    membership.find_reopened_by_owner(events, owners),
                     expected,
                 )
 
-    def test_check_reopened_by_maintainer_sender_shortcut(self):
-        members = {'orgadmin', 'jert33'}
+    def test_check_reopened_by_owner_sender_shortcut(self):
+        owners = {'orgadmin', 'jert33'}
         with mock.patch.object(membership.subprocess, 'run') as request:
-            result = membership.check_reopened_by_maintainer(
+            result = membership.check_reopened_by_owner(
                 'kubeflow/testing',
                 123,
-                members,
+                owners,
                 action='reopened',
                 sender='OrgAdmin',
             )
             self.assertEqual(result, 'OrgAdmin')
             request.assert_not_called()
 
-    def test_cli_outputs_reopened_by_maintainer_for_external_author(self):
+    def test_check_reopened_by_owner_reraises_on_api_error(self):
+        owners = {'orgadmin', 'jert33'}
+        failures = [
+            subprocess.CalledProcessError(1, ['gh'], stderr='HTTP 500'),
+            subprocess.TimeoutExpired(['gh'], 30),
+            OSError('Network unreachable'),
+            mock.Mock(stdout='not valid json'),
+            mock.Mock(stdout='{"not": "a list"}'),
+        ]
+        for failure in failures:
+            with (
+                self.subTest(failure=failure),
+                mock.patch.object(membership.subprocess, 'run') as request,
+            ):
+                if isinstance(failure, Exception):
+                    request.side_effect = failure
+                else:
+                    request.return_value = failure
+                with self.assertRaises(RuntimeError):
+                    membership.check_reopened_by_owner(
+                        'kubeflow/testing',
+                        123,
+                        owners,
+                        action='synchronize',
+                        sender='external',
+                    )
+
+    def test_cli_outputs_reopened_by_owner_for_external_author(self):
         events = json.dumps([
             {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
             {'event': 'reopened', 'actor': {'login': 'OrgAdmin'}},
         ])
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'output'
+            owners_file = Path(directory) / 'OWNERS'
+            owners_file.write_text(OWNERS_DOC)
             with (
                 mock.patch.dict(
                     os.environ,
@@ -345,6 +441,7 @@ class KubeflowMembershipTest(unittest.TestCase):
                         'PR_AUTHOR': 'external',
                         'GH_REPO': 'kubeflow/testing',
                         'PR_NUMBER': '1099',
+                        'OWNERS_PATH': str(owners_file),
                         'GITHUB_OUTPUT': str(output),
                     },
                 ),
@@ -358,7 +455,41 @@ class KubeflowMembershipTest(unittest.TestCase):
                 self.assertEqual(membership.main(), 0)
             self.assertEqual(
                 output.read_text(),
-                'is_member=false\nreopened_by_maintainer=OrgAdmin\n',
+                'is_member=false\nreopened_by_maintainer=OrgAdmin\nreopened_by_owner=OrgAdmin\n',
+            )
+
+    def test_cli_ignores_reopen_by_org_member_not_in_owners(self):
+        # AnotherMember is in ACL, but NOT in OWNERS_DOC
+        events = json.dumps([
+            {'event': 'closed', 'actor': {'login': 'github-actions[bot]'}},
+            {'event': 'reopened', 'actor': {'login': 'AnotherMember'}},
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            owners_file = Path(directory) / 'OWNERS'
+            owners_file.write_text(OWNERS_DOC)
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        'PR_AUTHOR': 'external',
+                        'GH_REPO': 'kubeflow/testing',
+                        'PR_NUMBER': '1099',
+                        'OWNERS_PATH': str(owners_file),
+                        'GITHUB_OUTPUT': str(output),
+                    },
+                ),
+                mock.patch.object(membership.subprocess, 'run') as request,
+                mock.patch('builtins.print'),
+            ):
+                request.side_effect = [
+                    mock.Mock(stdout=ACL),
+                    mock.Mock(stdout=events),
+                ]
+                self.assertEqual(membership.main(), 0)
+            self.assertEqual(
+                output.read_text(),
+                'is_member=false\n',
             )
 
 
