@@ -18,8 +18,9 @@ description: >
   Looks up the PR author in kubeflow/internal-acls org.yaml; exempts configured
   bot accounts; requires external PRs to reference a same-repository issue
   (including PRs targeting release branches) that carries the admission label;
-  adds ok-to-test, removes needs-ok-to-test, and approves pending fork workflow
-  runs on success; or comments and closes the PR on failure.
+  adds ok-to-test and removes needs-ok-to-test on admission; on failure it
+  comments and closes the PR. When approve-workflows is true, it also approves
+  pending fork workflow runs.
 
   Runs hack/pr-gate/ from the checkout of kubeflow/testing that GitHub creates
   for this action, so callers never vendor a copy and never check out untrusted
@@ -85,6 +86,7 @@ runs:
   steps:
     - name: Check if PR author is an exempted bot
       id: bot-check
+      if: github.event.pull_request.state == 'open'
       shell: bash
       env:
         PR_AUTHOR: ${{ github.event.pull_request.user.login }}
@@ -149,6 +151,7 @@ runs:
         PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         GH_REPO: ${{ github.repository }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
+        DEFAULT_BRANCH: ${{ github.event.pull_request.base.repo.default_branch }}
         PR_ACTION: ${{ github.event.action }}
         PR_SENDER: ${{ github.event.sender.login }}
       run: |
@@ -173,7 +176,7 @@ runs:
         NEEDS_APPROVAL_LABEL: ${{ inputs.needs-approval-label }}
         CONTRIBUTING_URL: ${{ inputs.contributing-url }}
         CUSTOM_CLOSURE_MESSAGE: ${{ inputs.closure-message }}
-        REOPENED_BY: ${{ steps.membership-check.outputs.reopened_by_owner || steps.membership-check.outputs.reopened_by_maintainer }}
+        REOPENED_BY: ${{ steps.membership-check.outputs.reopened_by_owner }}
       run: |
         set -euo pipefail
 

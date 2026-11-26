@@ -272,29 +272,28 @@ class KubeflowMembershipTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     membership.parse_owners(doc)
 
-    def test_fetch_repo_owners_local_and_remote(self):
-        with tempfile.TemporaryDirectory() as directory:
-            owners_file = Path(directory) / 'OWNERS'
-            owners_file.write_text(OWNERS_DOC)
-
-            # Local read via explicit path
-            owners = membership.fetch_repo_owners(
-                'kubeflow/testing', owners_path=str(owners_file)
-            )
-            self.assertEqual(owners, {'orgadmin', 'jert33'})
-
-        # Remote fetch via gh api
-        with mock.patch.object(membership.subprocess, 'run') as request:
+    def test_fetch_repo_owners_uses_default_branch_api(self):
+        # A workspace OWNERS file is untrusted input and must never be checked.
+        with (
+            mock.patch.object(
+                membership.os.path,
+                'isfile',
+                side_effect=AssertionError('must not inspect workspace files'),
+            ),
+            mock.patch.object(membership.subprocess, 'run') as request,
+        ):
             request.return_value.stdout = OWNERS_DOC
-            owners = membership.fetch_repo_owners(
-                'kubeflow/testing', owners_path='/nonexistent/OWNERS'
-            )
+            owners = membership.fetch_repo_owners('kubeflow/testing', 'main')
             self.assertEqual(owners, {'orgadmin', 'jert33'})
             request.assert_called_once_with(
                 [
                     'gh',
                     'api',
+                    '--method',
+                    'GET',
                     'repos/kubeflow/testing/contents/OWNERS',
+                    '--raw-field',
+                    'ref=main',
                     '--header',
                     'Accept: application/vnd.github.raw+json',
                 ],
@@ -303,6 +302,12 @@ class KubeflowMembershipTest(unittest.TestCase):
                 text=True,
                 timeout=30,
             )
+
+    def test_fetch_repo_owners_requires_default_branch(self):
+        with mock.patch.object(membership.subprocess, 'run') as request:
+            with self.assertRaisesRegex(ValueError, 'default branch'):
+                membership.fetch_repo_owners('kubeflow/testing', '')
+            request.assert_not_called()
 
     def test_find_reopened_by_owner(self):
         owners = {'orgadmin', 'jert33'}
@@ -432,8 +437,6 @@ class KubeflowMembershipTest(unittest.TestCase):
         ])
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'output'
-            owners_file = Path(directory) / 'OWNERS'
-            owners_file.write_text(OWNERS_DOC)
             with (
                 mock.patch.dict(
                     os.environ,
@@ -441,7 +444,7 @@ class KubeflowMembershipTest(unittest.TestCase):
                         'PR_AUTHOR': 'external',
                         'GH_REPO': 'kubeflow/testing',
                         'PR_NUMBER': '1099',
-                        'OWNERS_PATH': str(owners_file),
+                        'DEFAULT_BRANCH': 'main',
                         'GITHUB_OUTPUT': str(output),
                     },
                 ),
@@ -450,12 +453,13 @@ class KubeflowMembershipTest(unittest.TestCase):
             ):
                 request.side_effect = [
                     mock.Mock(stdout=ACL),
+                    mock.Mock(stdout=OWNERS_DOC),
                     mock.Mock(stdout=events),
                 ]
                 self.assertEqual(membership.main(), 0)
             self.assertEqual(
                 output.read_text(),
-                'is_member=false\nreopened_by_maintainer=OrgAdmin\nreopened_by_owner=OrgAdmin\n',
+                'is_member=false\nreopened_by_owner=OrgAdmin\n',
             )
 
     def test_cli_ignores_reopen_by_org_member_not_in_owners(self):
@@ -466,8 +470,6 @@ class KubeflowMembershipTest(unittest.TestCase):
         ])
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'output'
-            owners_file = Path(directory) / 'OWNERS'
-            owners_file.write_text(OWNERS_DOC)
             with (
                 mock.patch.dict(
                     os.environ,
@@ -475,7 +477,7 @@ class KubeflowMembershipTest(unittest.TestCase):
                         'PR_AUTHOR': 'external',
                         'GH_REPO': 'kubeflow/testing',
                         'PR_NUMBER': '1099',
-                        'OWNERS_PATH': str(owners_file),
+                        'DEFAULT_BRANCH': 'main',
                         'GITHUB_OUTPUT': str(output),
                     },
                 ),
@@ -484,6 +486,7 @@ class KubeflowMembershipTest(unittest.TestCase):
             ):
                 request.side_effect = [
                     mock.Mock(stdout=ACL),
+                    mock.Mock(stdout=OWNERS_DOC),
                     mock.Mock(stdout=events),
                 ]
                 self.assertEqual(membership.main(), 0)

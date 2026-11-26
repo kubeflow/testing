@@ -41,7 +41,6 @@ jobs:
           sparse-checkout: |
             .github/actions/pr-gate
             hack/pr-gate
-            OWNERS
           sparse-checkout-cone-mode: false
 
       - name: Run PR admission gate

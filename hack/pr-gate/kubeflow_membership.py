@@ -129,25 +129,20 @@ def fetch_kubeflow_members() -> set[str]:
     return _parse_members(result.stdout)
 
 
-def fetch_repo_owners(repo: str, owners_path: str = '') -> set[str]:
-    """Fetch and parse member logins from repository OWNERS file."""
-    candidate_paths = [owners_path] if owners_path else ['OWNERS']
-    for path in candidate_paths:
-        if path and os.path.isfile(path):
-            try:
-                with open(path, 'r', encoding='utf-8') as f:
-                    return parse_owners(f.read())
-            except OSError as error:
-                raise RuntimeError(
-                    f'Could not read local OWNERS file at {path}.'
-                ) from error
-
+def fetch_repo_owners(repo: str, default_branch: str) -> set[str]:
+    """Fetch OWNERS from the base repository's trusted default branch."""
+    if not default_branch:
+        raise ValueError('A repository default branch is required to fetch OWNERS.')
     try:
         result = subprocess.run(
             [
                 'gh',
                 'api',
+                '--method',
+                'GET',
                 f'repos/{repo}/contents/OWNERS',
+                '--raw-field',
+                f'ref={default_branch}',
                 '--header',
                 'Accept: application/vnd.github.raw+json',
             ],
@@ -200,9 +195,6 @@ def find_reopened_by_owner(
     return None
 
 
-find_reopened_by_maintainer = find_reopened_by_owner
-
-
 def check_reopened_by_owner(
     repo: str,
     pr_number: int,
@@ -240,9 +232,6 @@ def check_reopened_by_owner(
         ) from error
 
 
-check_reopened_by_maintainer = check_reopened_by_owner
-
-
 def main() -> int:
     pr_author = os.environ['PR_AUTHOR']
     members = fetch_kubeflow_members()
@@ -254,7 +243,7 @@ def main() -> int:
         pr_number_str = os.environ.get('PR_NUMBER', '')
         action = os.environ.get('PR_ACTION', '')
         sender = os.environ.get('PR_SENDER', '')
-        owners_path = os.environ.get('OWNERS_PATH', '')
+        default_branch = os.environ.get('DEFAULT_BRANCH', '')
         if repo and pr_number_str:
             try:
                 pr_number = int(pr_number_str)
@@ -262,7 +251,7 @@ def main() -> int:
                 raise ValueError(
                     f'Invalid PR_NUMBER: {pr_number_str}'
                 ) from error
-            owners = fetch_repo_owners(repo, owners_path=owners_path)
+            owners = fetch_repo_owners(repo, default_branch)
             reopened_by = check_reopened_by_owner(
                 repo, pr_number, owners, action=action, sender=sender
             )
@@ -271,7 +260,6 @@ def main() -> int:
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
         output.write(f'is_member={str(is_member).lower()}\n')
         if reopened_by:
-            output.write(f'reopened_by_maintainer={reopened_by}\n')
             output.write(f'reopened_by_owner={reopened_by}\n')
     print(f'Kubeflow internal-acls membership: {is_member}')
     if reopened_by:
