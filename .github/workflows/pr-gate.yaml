@@ -16,14 +16,13 @@ name: PR Gate
 
 on:
   pull_request_target:
-    types: [opened, labeled, synchronize, reopened]
+    types: [opened, synchronize, reopened]
 
 concurrency:
   group: pr-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 permissions:
-  actions: write
   contents: read
   issues: read
   pull-requests: write
@@ -34,7 +33,7 @@ jobs:
     timeout-minutes: 8
     steps:
       - name: Check out trusted PR gate action and helpers
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false

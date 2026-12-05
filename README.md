@@ -60,8 +60,8 @@ Gates pull requests from external contributors on a maintainer-triaged issue:
 
 1. Looks up the PR author in [`kubeflow/internal-acls` `org.yaml`](https://github.com/kubeflow/internal-acls/blob/master/github-orgs/kubeflow/org.yaml); Kubeflow org admins and members pass without further checks.
 2. Exempts configured bot accounts (`dependabot[bot]` and `renovate[bot]` by default).
-3. Requires external contributors to reference a same-repository closing issue (`Fixes #N` on its own line in the PR description, including for PRs targeting release branches) that carries the maintainer admission label (`ready` by default).
-4. When admitted, adds `ok-to-test` and removes `needs-ok-to-test`. Approval of pending `action_required` fork workflow runs is opt-in (`approve-workflows: "true"`; default: `false`). Otherwise, the gate comments with admission guidance and closes the PR. If maintainers in `OWNERS` reopen an auto-closed PR, the PR remains open and is admitted without auto-closing again.
+3. Treats external PRs already carrying the approval label (`ok-to-test` by default) as admitted; otherwise requires external contributors to reference a same-repository closing issue (`Fixes #N` on its own line in the PR description, including for PRs targeting release branches) that carries the maintainer admission label (`ready` by default).
+4. When admitted, adds `ok-to-test` and removes `needs-ok-to-test`. Approval of pending `action_required` fork workflow runs is opt-in (`approve-workflows: "true"`; default: `false`) and requires the `actions: write` permission when enabled. Otherwise, the gate comments with admission guidance and closes the PR. If maintainers in `OWNERS` reopen an auto-closed PR, the PR remains open and is admitted without auto-closing again.
 
 Invoke the composite action from a workflow running on `pull_request_target` in a consuming repository:
 
@@ -70,14 +70,13 @@ name: PR Gate
 
 on:
   pull_request_target:
-    types: [opened, labeled, synchronize, reopened]
+    types: [opened, synchronize, reopened]
 
 concurrency:
   group: pr-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 permissions:
-  actions: write
   contents: read
   issues: read
   pull-requests: write

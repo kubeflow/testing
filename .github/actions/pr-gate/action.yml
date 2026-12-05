@@ -16,7 +16,8 @@ name: PR Admission Gate
 description: >
   Gate pull requests from external contributors on a maintainer-triaged issue.
   Looks up the PR author in kubeflow/internal-acls org.yaml; exempts configured
-  bot accounts; requires external PRs to reference a same-repository issue
+  bot accounts; treats PRs already carrying the approved label as admitted;
+  otherwise requires external PRs to reference a same-repository issue
   (including PRs targeting release branches) that carries the admission label;
   adds ok-to-test and removes needs-ok-to-test on admission; on failure it
   comments and closes the PR. When approve-workflows is true, it also approves
@@ -182,17 +183,31 @@ runs:
 
         action_root="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)"
 
+        pr_json="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json closingIssuesReferences,baseRefName,body,labels)"
+        has_approved_label="$(printf '%s' "${pr_json}" |
+            jq --arg label "${APPROVED_LABEL}" -r 'any(.labels[]; .name == $label)')"
+        has_needs_approval="false"
+        if [[ -n "${NEEDS_APPROVAL_LABEL}" ]]; then
+          has_needs_approval="$(printf '%s' "${pr_json}" |
+              jq --arg label "${NEEDS_APPROVAL_LABEL}" -r 'any(.labels[]; .name == $label)')"
+        fi
+
+        remove_needs_approval_label() {
+          if [[ "${has_needs_approval}" == "true" ]]; then
+            gh pr edit "${PR_NUMBER}" --repo "${GH_REPO}" --remove-label "${NEEDS_APPROVAL_LABEL}"
+          fi
+        }
+
+        if [[ "${has_approved_label}" == "true" ]]; then
+          echo "::notice::PR #${PR_NUMBER} already has the '${APPROVED_LABEL}' label. Treating it as admitted."
+          remove_needs_approval_label
+          exit 0
+        fi
+
         if [[ -n "${REOPENED_BY}" ]]; then
           echo "::notice::PR #${PR_NUMBER} was reopened by '${REOPENED_BY}' from OWNERS. Admitting PR and keeping it open."
           gh pr edit "${PR_NUMBER}" --repo "${GH_REPO}" --add-label "${APPROVED_LABEL}"
-          if [[ -n "${NEEDS_APPROVAL_LABEL}" ]]; then
-            pr_labels="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json labels)"
-            has_needs_approval="$(printf '%s' "${pr_labels}" |
-                jq --arg label "${NEEDS_APPROVAL_LABEL}" -r 'any(.labels[]; .name == $label)')"
-            if [[ "${has_needs_approval}" == "true" ]]; then
-              gh pr edit "${PR_NUMBER}" --repo "${GH_REPO}" --remove-label "${NEEDS_APPROVAL_LABEL}"
-            fi
-          fi
+          remove_needs_approval_label
           echo "::notice::'${APPROVED_LABEL}' label added. CI can now proceed."
           exit 0
         fi
@@ -213,7 +228,6 @@ runs:
         fi
 
         # GitHub omits closing-keyword links for PRs targeting release branches.
-        pr_json="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json closingIssuesReferences,baseRefName,body)"
         issue_number="$(printf '%s' "${pr_json}" | python3 "${action_root}/hack/pr-gate/pr_gate_issue.py")"
 
         if [[ -z "${issue_number}" ]]; then
@@ -230,14 +244,7 @@ runs:
         if [[ "${issue_admitted}" == "true" ]]; then
           echo "::notice::Success! Issue #${issue_number} contains the '${ADMISSION_LABEL}' label. Proceeding with CI. Adding '${APPROVED_LABEL}' to PR #${PR_NUMBER}..."
           gh pr edit "${PR_NUMBER}" --repo "${GH_REPO}" --add-label "${APPROVED_LABEL}"
-          if [[ -n "${NEEDS_APPROVAL_LABEL}" ]]; then
-            pr_labels="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json labels)"
-            has_needs_approval="$(printf '%s' "${pr_labels}" |
-                jq --arg label "${NEEDS_APPROVAL_LABEL}" -r 'any(.labels[]; .name == $label)')"
-            if [[ "${has_needs_approval}" == "true" ]]; then
-              gh pr edit "${PR_NUMBER}" --repo "${GH_REPO}" --remove-label "${NEEDS_APPROVAL_LABEL}"
-            fi
-          fi
+          remove_needs_approval_label
           echo "::notice::'${APPROVED_LABEL}' label added. CI can now proceed."
         else
           echo "::error::Issue #${issue_number} does not contain the '${ADMISSION_LABEL}' label on it."
