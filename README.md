@@ -54,6 +54,40 @@ with `fetch-depth: 0` first so the base branch can be resolved:
       ^internal/starrocks/mysqldriver/
 ```
 
+## Common GitHub Workflows
+
+The following reusable workflows are available.
+
+### gh-workflow-approve
+
+Approves the waiting workflow runs of a fork pull request when a member of the Kubeflow GitHub
+organization comments `/ok-to-test` on a line of its own, as Prow does. It approves the runs of
+the pull request's current commit. The workflow never checks out or runs pull request code.
+
+Add this workflow to the calling repository as `.github/workflows/gh-workflow-approve.yaml`:
+
+```yaml
+name: Approve Workflow Runs
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+on:
+  issue_comment: # zizmor: ignore[dangerous-triggers] no pull request code is checked out or run
+    types:
+      - created
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  ok-to-test:
+    uses: kubeflow/testing/.github/workflows/gh-workflow-approve.yaml@<commit-sha>
+```
+
 ## Contributing
 
 We welcome contributions to enhance support for common Kubeflow infrastructure! Please see our
