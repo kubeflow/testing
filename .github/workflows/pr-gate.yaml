@@ -15,27 +15,80 @@
 name: PR Gate
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [PR Gate Trigger]
+    types: [completed]
 
-concurrency:
-  group: pr-gate-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
-
-permissions:
-  contents: read
-  issues: read
-  pull-requests: write
+permissions: {}
 
 jobs:
+  resolve-pr:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.resolve.outputs.number }}
+      head-sha: ${{ steps.resolve.outputs.head-sha }}
+    steps:
+      - name: Resolve the open PR from trusted workflow-run metadata
+        id: resolve
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const workflowPath = run.path?.split('@', 1)[0] ?? '';
+            if (!workflowPath.endsWith('.github/workflows/pr-gate-trigger.yaml')) {
+              core.notice(`Unexpected trigger workflow path: ${run.path ?? '(missing)'}`);
+              return;
+            }
+            const headRepo = run.head_repository;
+            if (!headRepo?.owner?.login || !run.head_branch || !run.head_sha) {
+              core.notice('Workflow run has incomplete PR head metadata; skipping.');
+              return;
+            }
+
+            // Fork PRs have an empty workflow_run.pull_requests array. Resolve by
+            // trusted head repo/branch metadata and bind it to the triggering SHA.
+            const candidates = await github.paginate(github.rest.pulls.list, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              head: `${headRepo.owner.login}:${run.head_branch}`,
+              per_page: 100,
+            });
+            const matches = candidates.filter(pr =>
+              pr.head.sha === run.head_sha &&
+              pr.head.repo?.id === headRepo.id);
+            if (matches.length !== 1) {
+              core.notice(`Expected one open PR for workflow head; found ${matches.length}. Skipping.`);
+              return;
+            }
+
+            core.setOutput('number', String(matches[0].number));
+            core.setOutput('head-sha', matches[0].head.sha);
+
   pr-gate:
+    needs: resolve-pr
+    if: needs.resolve-pr.outputs.number != ''
+    concurrency:
+      group: pr-gate-${{ needs.resolve-pr.outputs.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
     steps:
       - name: Check out trusted PR gate action and helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
           sparse-checkout: |
             .github/actions/pr-gate
@@ -46,3 +99,5 @@ jobs:
         uses: ./.github/actions/pr-gate
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          pull-request-number: ${{ needs.resolve-pr.outputs.number }}
+          pull-request-head-sha: ${{ needs.resolve-pr.outputs.head-sha }}

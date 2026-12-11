@@ -25,7 +25,8 @@ description: >
 
   Runs hack/pr-gate/ from the checkout of kubeflow/testing that GitHub creates
   for this action, so callers never vendor a copy and never check out untrusted
-  pull-request code.
+  pull-request code. It supports pull_request_target events and workflow_run
+  callers that provide the resolved pull-request number and head SHA.
 
 inputs:
   github-token:
@@ -81,23 +82,51 @@ inputs:
     description: Python version used to run the helper scripts.
     required: false
     default: "3.13"
+  pull-request-number:
+    description: >
+      Pull request number for workflow_run callers. Defaults to the pull request
+      number from the triggering event when available.
+    required: false
+    default: ""
+  pull-request-head-sha:
+    description: >
+      Expected pull request head SHA for workflow_run callers, used to skip
+      stale workflow runs.
+    required: false
+    default: ""
 
 runs:
   using: composite
   steps:
     - name: Check if PR author is an exempted bot
       id: bot-check
-      if: github.event.pull_request.state == 'open'
+      if: inputs.pull-request-number != '' || github.event.pull_request.number != ''
       shell: bash
       env:
-        PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pull-request-number || github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ inputs.pull-request-head-sha || github.event.pull_request.head.sha }}
         EXEMPT_BOTS: ${{ inputs.exempt-bots }}
       run: |
         set -euo pipefail
 
-        if [[ -z "${PR_AUTHOR}" ]]; then
-          echo "::error::Could not determine pull request author login." \
-               "Ensure this action runs on pull_request_target."
+        pr_json="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json author,state,headRefOid)"
+        pr_state="$(printf '%s' "${pr_json}" | jq -r '.state')"
+        pr_head_sha="$(printf '%s' "${pr_json}" | jq -r '.headRefOid')"
+        if [[ "${pr_state}" != "OPEN" ]]; then
+          echo "::notice::PR #${PR_NUMBER} is not open; skipping the PR gate."
+          echo "should_run=false" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+        if [[ -n "${PR_HEAD_SHA}" && "${pr_head_sha}" != "${PR_HEAD_SHA}" ]]; then
+          echo "::notice::PR #${PR_NUMBER} head changed since the triggering run; skipping stale gate run."
+          echo "should_run=false" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+        pr_author="$(printf '%s' "${pr_json}" | jq -r '.author.login // empty')"
+        if [[ -z "${pr_author}" ]]; then
+          echo "::error::Could not determine pull request author login."
           exit 1
         fi
 
@@ -108,25 +137,27 @@ runs:
           if [[ -z "${entry}" || "${entry}" == \#* ]]; then
             continue
           fi
-          if [[ "${PR_AUTHOR}" == "${entry}" ]]; then
+          if [[ "${pr_author}" == "${entry}" ]]; then
             is_exempt="true"
             break
           fi
         done < <(printf '%s\n' "${EXEMPT_BOTS//,/$'\n'}")
 
         if [[ "${is_exempt}" == "true" ]]; then
-          echo "::notice::PR author '${PR_AUTHOR}' is an exempted bot account; skipping PR gate."
+          echo "::notice::PR author '${pr_author}' is an exempted bot account; skipping PR gate."
         fi
+        echo "should_run=true" >> "${GITHUB_OUTPUT}"
         echo "is_exempt=${is_exempt}" >> "${GITHUB_OUTPUT}"
+        echo "pr_author=${pr_author}" >> "${GITHUB_OUTPUT}"
 
     - name: Set up Python
-      if: steps.bot-check.outputs.is_exempt == 'false'
+      if: steps.bot-check.outputs.should_run == 'true' && steps.bot-check.outputs.is_exempt == 'false'
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: ${{ inputs.python-version }}
 
     - name: Install workflow script dependencies
-      if: steps.bot-check.outputs.is_exempt == 'false'
+      if: steps.bot-check.outputs.should_run == 'true' && steps.bot-check.outputs.is_exempt == 'false'
       shell: bash
       run: |
         set -euo pipefail
@@ -144,17 +175,17 @@ runs:
 
     - name: Look up PR author in Kubeflow internal-acls
       id: membership-check
-      if: steps.bot-check.outputs.is_exempt == 'false'
+      if: steps.bot-check.outputs.should_run == 'true' && steps.bot-check.outputs.is_exempt == 'false'
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         GH_TOKEN: ${{ inputs.github-token }}
-        PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        PR_AUTHOR: ${{ steps.bot-check.outputs.pr_author }}
         GH_REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
-        DEFAULT_BRANCH: ${{ github.event.pull_request.base.repo.default_branch }}
-        PR_ACTION: ${{ github.event.action }}
-        PR_SENDER: ${{ github.event.sender.login }}
+        PR_NUMBER: ${{ inputs.pull-request-number || github.event.pull_request.number }}
+        DEFAULT_BRANCH: ${{ github.event.pull_request.base.repo.default_branch || github.event.repository.default_branch }}
+        PR_ACTION: ${{ github.event.pull_request != null && github.event.action || '' }}
+        PR_SENDER: ${{ github.event.pull_request != null && github.event.sender.login || '' }}
       run: |
         set -euo pipefail
 
@@ -164,14 +195,16 @@ runs:
     - name: Check linked issue admission for external contributors
       id: admission
       if: >-
+        steps.bot-check.outputs.should_run == 'true' &&
         steps.bot-check.outputs.is_exempt == 'false' &&
         steps.membership-check.outputs.is_member == 'false'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         GH_REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
-        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        PR_NUMBER: ${{ inputs.pull-request-number || github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ inputs.pull-request-head-sha || github.event.pull_request.head.sha }}
+        DEFAULT_BRANCH: ${{ github.event.pull_request.base.repo.default_branch || github.event.repository.default_branch }}
         ADMISSION_LABEL: ${{ inputs.admission-label }}
         APPROVED_LABEL: ${{ inputs.approved-label }}
         NEEDS_APPROVAL_LABEL: ${{ inputs.needs-approval-label }}
@@ -183,7 +216,13 @@ runs:
 
         action_root="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)"
 
-        pr_json="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json closingIssuesReferences,baseRefName,body,labels)"
+        pr_json="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json closingIssuesReferences,baseRefName,body,labels,state,headRefOid)"
+        if [[ "$(printf '%s' "${pr_json}" | jq -r '.state')" != "OPEN" ||
+              ( -n "${PR_HEAD_SHA}" &&
+                "$(printf '%s' "${pr_json}" | jq -r '.headRefOid')" != "${PR_HEAD_SHA}" ) ]]; then
+          echo "::notice::PR #${PR_NUMBER} is closed or its head changed; skipping stale gate run."
+          exit 0
+        fi
         has_approved_label="$(printf '%s' "${pr_json}" |
             jq --arg label "${APPROVED_LABEL}" -r 'any(.labels[]; .name == $label)')"
         has_needs_approval="false"
@@ -198,14 +237,32 @@ runs:
           fi
         }
 
+        ensure_current_pr() {
+          local current_json current_state current_head_sha
+          current_json="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json state,headRefOid)"
+          current_state="$(printf '%s' "${current_json}" | jq -r '.state')"
+          current_head_sha="$(printf '%s' "${current_json}" | jq -r '.headRefOid')"
+          if [[ "${current_state}" != "OPEN" ||
+                ( -n "${PR_HEAD_SHA}" && "${current_head_sha}" != "${PR_HEAD_SHA}" ) ]]; then
+            echo "::notice::PR #${PR_NUMBER} is closed or its head changed; skipping stale gate run."
+            return 1
+          fi
+        }
+
         if [[ "${has_approved_label}" == "true" ]]; then
           echo "::notice::PR #${PR_NUMBER} already has the '${APPROVED_LABEL}' label. Treating it as admitted."
+          if ! ensure_current_pr; then
+            exit 0
+          fi
           remove_needs_approval_label
           exit 0
         fi
 
         if [[ -n "${REOPENED_BY}" ]]; then
           echo "::notice::PR #${PR_NUMBER} was reopened by '${REOPENED_BY}' from OWNERS. Admitting PR and keeping it open."
+          if ! ensure_current_pr; then
+            exit 0
+          fi
           gh pr edit "${PR_NUMBER}" --repo "${GH_REPO}" --add-label "${APPROVED_LABEL}"
           remove_needs_approval_label
           echo "::notice::'${APPROVED_LABEL}' label added. CI can now proceed."
@@ -232,6 +289,9 @@ runs:
 
         if [[ -z "${issue_number}" ]]; then
           printf '::error::No issue reference found for PR #%s. Add a same-repository closing reference (e.g., '\''Fixes #123'\'') on its own line in the PR description.\n' "${PR_NUMBER}"
+          if ! ensure_current_pr; then
+            exit 0
+          fi
           gh pr comment "${PR_NUMBER}" --repo "${GH_REPO}" --body "${closure_message}"
           gh pr close "${PR_NUMBER}" --repo "${GH_REPO}"
           exit 1
@@ -243,11 +303,17 @@ runs:
             jq --arg label "${ADMISSION_LABEL}" -r 'any(.labels[]; .name == $label)')"
         if [[ "${issue_admitted}" == "true" ]]; then
           echo "::notice::Success! Issue #${issue_number} contains the '${ADMISSION_LABEL}' label. Proceeding with CI. Adding '${APPROVED_LABEL}' to PR #${PR_NUMBER}..."
+          if ! ensure_current_pr; then
+            exit 0
+          fi
           gh pr edit "${PR_NUMBER}" --repo "${GH_REPO}" --add-label "${APPROVED_LABEL}"
           remove_needs_approval_label
           echo "::notice::'${APPROVED_LABEL}' label added. CI can now proceed."
         else
           echo "::error::Issue #${issue_number} does not contain the '${ADMISSION_LABEL}' label on it."
+          if ! ensure_current_pr; then
+            exit 0
+          fi
           gh pr comment "${PR_NUMBER}" --repo "${GH_REPO}" --body "${closure_message}"
           gh pr close "${PR_NUMBER}" --repo "${GH_REPO}"
           exit 1
@@ -261,17 +327,31 @@ runs:
       env:
         APPROVED_LABEL: ${{ inputs.approved-label }}
         NEEDS_APPROVAL_LABEL: ${{ inputs.needs-approval-label }}
+        PR_NUMBER: ${{ inputs.pull-request-number || github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ inputs.pull-request-head-sha || github.event.pull_request.head.sha }}
       with:
         github-token: ${{ inputs.github-token }}
         retries: 3
         script: |
           // A GITHUB_TOKEN-created label cannot trigger Approve Workflow Runs.
           const {owner, repo} = context.repo;
-          const {number, head} = context.payload.pull_request;
-          const headSha = head.sha;
-          const headRepoId = head.repo.id;
-          const headBranch = head.ref;
-          const headOwner = head.repo.owner.login;
+          const number = Number(process.env.PR_NUMBER);
+          const expectedHeadSha = process.env.PR_HEAD_SHA;
+          if (!Number.isSafeInteger(number) || number <= 0 || !expectedHeadSha) {
+            core.setFailed('Pull request number and expected head SHA are required.');
+            return;
+          }
+          const {data: initialPR} = await github.rest.pulls.get({
+            owner, repo, pull_number: number,
+          });
+          const headSha = expectedHeadSha;
+          const headRepoId = initialPR.head.repo?.id;
+          const headBranch = initialPR.head.ref;
+          const headOwner = initialPR.head.repo?.owner.login;
+          if (!headRepoId || !headOwner) {
+            core.notice('PR head repository is unavailable; skipping workflow approval.');
+            return;
+          }
           const approvedLabel = process.env.APPROVED_LABEL;
           const needsApprovalLabel = process.env.NEEDS_APPROVAL_LABEL;
           const listRequest = {

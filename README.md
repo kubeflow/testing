@@ -63,7 +63,9 @@ Gates pull requests from external contributors on a maintainer-triaged issue:
 3. Treats external PRs already carrying the approval label (`ok-to-test` by default) as admitted; otherwise requires external contributors to reference a same-repository closing issue (`Fixes #N` on its own line in the PR description, including for PRs targeting release branches) that carries the maintainer admission label (`ready` by default).
 4. When admitted, adds `ok-to-test` and removes `needs-ok-to-test`. Approval of pending `action_required` fork workflow runs is opt-in (`approve-workflows: "true"`; default: `false`) and requires the `actions: write` permission when enabled. Otherwise, the gate comments with admission guidance and closes the PR. If maintainers in `OWNERS` reopen an auto-closed PR, the PR remains open and is admitted without auto-closing again.
 
-Invoke the composite action from a workflow running on `pull_request_target` in a consuming repository:
+The composite action can be invoked directly from a `pull_request_target` workflow where that event is enabled. This repository uses a `pull_request` signal workflow followed by a privileged `workflow_run` workflow instead. The privileged workflow resolves the open PR from GitHub's workflow-run metadata and passes its number and head SHA to the action; it does not check out PR code or consume artifacts from the signal run.
+
+For a consuming repository that uses `pull_request_target`, invoke the action like this:
 
 ```yaml
 name: PR Gate
