@@ -17,15 +17,14 @@ name: PR Gate
 on:
   workflow_run:
     workflows: [PR Gate Trigger]
-    types: [completed]
+    types: [requested]
 
 permissions: {}
 
 jobs:
   resolve-pr:
     if: >-
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion == 'success'
+      github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:

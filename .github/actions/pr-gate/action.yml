@@ -111,10 +111,10 @@ runs:
       run: |
         set -euo pipefail
 
-        pr_json="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json author,state,headRefOid)"
-        pr_state="$(printf '%s' "${pr_json}" | jq -r '.state')"
-        pr_head_sha="$(printf '%s' "${pr_json}" | jq -r '.headRefOid')"
-        if [[ "${pr_state}" != "OPEN" ]]; then
+        pr_json="$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}")"
+        pr_state="$(jq -r '.state' <<<"${pr_json}")"
+        pr_head_sha="$(jq -r '.head.sha' <<<"${pr_json}")"
+        if [[ "${pr_state}" != "open" ]]; then
           echo "::notice::PR #${PR_NUMBER} is not open; skipping the PR gate."
           echo "should_run=false" >> "${GITHUB_OUTPUT}"
           exit 0
@@ -124,7 +124,7 @@ runs:
           echo "should_run=false" >> "${GITHUB_OUTPUT}"
           exit 0
         fi
-        pr_author="$(printf '%s' "${pr_json}" | jq -r '.author.login // empty')"
+        pr_author="$(jq -r '.user.login // empty' <<<"${pr_json}")"
         if [[ -z "${pr_author}" ]]; then
           echo "::error::Could not determine pull request author login."
           exit 1
