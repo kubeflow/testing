@@ -63,33 +63,21 @@ Gates pull requests from external contributors on a maintainer-triaged issue:
 3. Treats external PRs already carrying the approval label (`ok-to-test` by default) as admitted; otherwise requires external contributors to reference a same-repository closing issue (`Fixes #N` on its own line in the PR description, including for PRs targeting release branches) that carries the maintainer admission label (`ready` by default).
 4. When admitted, adds `ok-to-test` and removes `needs-ok-to-test`. Approval of pending `action_required` fork workflow runs is opt-in (`approve-workflows: "true"`; default: `false`) and requires the `actions: write` permission when enabled. Otherwise, the gate comments with admission guidance and closes the PR. If maintainers in `OWNERS` reopen an auto-closed PR, the PR remains open and is admitted without auto-closing again.
 
-The composite action can be invoked directly from a `pull_request_target` workflow where that event is enabled. This repository uses a `pull_request` signal workflow followed by a privileged `workflow_run` workflow instead. The privileged workflow resolves the open PR from GitHub's workflow-run metadata and passes its number and head SHA to the action; it does not check out PR code or consume artifacts from the signal run.
+For consuming repositories, use a split workflow pattern:
 
-For a consuming repository that uses `pull_request_target`, invoke the action like this:
+1. A minimal `pull_request` signal workflow runs with no token permissions and does not check out or execute PR code.
+2. A privileged `workflow_run` workflow listens for the signal workflow's `requested` event, resolves the open PR from trusted workflow-run metadata, and invokes the composite action with that PR's number and head SHA.
+
+Fork PRs may have an empty `workflow_run.pull_requests` array. Resolve the PR by matching the workflow run's head repository, branch, and SHA against open PRs, and continue only when exactly one PR matches. Do not use artifacts from the signal run or check out the PR head in the privileged workflow.
+
+This repository's [signal workflow](.github/workflows/pr-gate-trigger.yaml) and [privileged workflow](.github/workflows/pr-gate.yaml) are complete examples of this pattern. In the privileged job, invoke the action with the resolver outputs:
 
 ```yaml
-name: PR Gate
-
-on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
-
-concurrency:
-  group: pr-gate-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
-
-permissions:
-  contents: read
-  issues: read
-  pull-requests: write
-
-jobs:
-  pr-gate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: kubeflow/testing/.github/actions/pr-gate@<commit-sha>
-        with:
-          admission-label: ready
+- uses: kubeflow/testing/.github/actions/pr-gate@<commit-sha>
+  with:
+    admission-label: ready
+    pull-request-number: ${{ needs.resolve-pr.outputs.number }}
+    pull-request-head-sha: ${{ needs.resolve-pr.outputs.head-sha }}
 ```
 
 ## Common GitHub Workflows
