@@ -211,19 +211,21 @@ def check_reopened_by_owner(
             [
                 'gh',
                 'api',
-                f'repos/{repo}/issues/{pr_number}/events',
+                f'repos/{repo}/issues/{pr_number}/events?per_page=100',
                 '--paginate',
+                '--slurp',
             ],
             check=True,
             capture_output=True,
             text=True,
             timeout=30,
         )
-        events = json.loads(result.stdout)
-        if not isinstance(events, list):
+        pages = json.loads(result.stdout)
+        if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
             raise RuntimeError(
                 f'Expected a list of events for PR #{pr_number} in {repo}.'
             )
+        events = [event for page in pages for event in page]
         return find_reopened_by_owner(events, owners)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
         raise RuntimeError(
