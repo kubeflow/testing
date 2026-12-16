@@ -58,24 +58,20 @@ with `fetch-depth: 0` first so the base branch can be resolved:
 
 Gates pull requests from external contributors on a maintainer-triaged issue:
 
-1. Looks up the PR author in [`kubeflow/internal-acls` `org.yaml`](https://github.com/kubeflow/internal-acls/blob/master/github-orgs/kubeflow/org.yaml); Kubeflow org admins and members pass without further checks.
-2. Exempts configured bot accounts (`dependabot[bot]` and `renovate[bot]` by default).
-3. Treats external PRs already carrying the approval label (`ok-to-test` by default) as admitted; otherwise requires external contributors to reference a same-repository closing issue (`Fixes #N` on its own line in the PR description, including for PRs targeting release branches) that carries the maintainer admission label (`ready` by default).
-4. When admitted, adds `ok-to-test` and removes `needs-ok-to-test`. Approval of pending `action_required` fork workflow runs is opt-in (`approve-workflows: "true"`; default: `false`) and requires the `actions: write` permission when enabled. Otherwise, the gate comments with admission guidance and closes the PR. If maintainers in `OWNERS` reopen an auto-closed PR, the PR remains open and is admitted without auto-closing again.
+1. Looks up the PR author in [`kubeflow/internal-acls` `org.yaml`](https://github.com/kubeflow/internal-acls/blob/master/github-orgs/kubeflow/org.yaml); Kubeflow org admins and members pass without further checks. Dependabot and Renovate are exempt by default.
+2. Requires external PRs to target the default branch and reference a same-repository closing issue (`Fixes #N` in the PR description) that carries the maintainer admission label (`ready` by default). PRs targeting other branches are closed because GitHub does not link their closing issues.
+3. If the requirement is not met, the gate comments with guidance and closes the PR. If a maintainer in `OWNERS` reopens an auto-closed PR, it remains open.
 
 For consuming repositories, use a split workflow pattern:
 
 1. A minimal `pull_request` signal workflow runs with no token permissions and does not check out or execute PR code.
-2. A privileged `workflow_run` workflow listens for the signal workflow's `requested` event, resolves the open PR from trusted workflow-run metadata, and invokes the composite action with that PR's number.
-
-Fork PRs may have an empty `workflow_run.pull_requests` array. Resolve the PR by matching the workflow run's head repository, branch, and SHA against open PRs, and continue only when exactly one PR matches. Do not use artifacts from the signal run or check out the PR head in the privileged workflow.
+2. A privileged `workflow_run` workflow listens for the signal workflow's `requested` event, resolves the open PR from trusted workflow-run metadata, and invokes the composite action with that PR's number. A Kubeflow org member approves the PR's workflow runs separately.
 
 This repository's [signal workflow](.github/workflows/pr-gate-trigger.yaml) and [privileged workflow](.github/workflows/pr-gate.yaml) are complete examples of this pattern. In the privileged job, invoke the action with the resolver outputs:
 
 ```yaml
 - uses: kubeflow/testing/.github/actions/pr-gate@<commit-sha>
   with:
-    admission-label: ready
     pull-request-number: ${{ needs.resolve-pr.outputs.number }}
 ```
 

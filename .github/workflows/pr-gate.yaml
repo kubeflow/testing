@@ -32,7 +32,6 @@ jobs:
       pull-requests: read
     outputs:
       number: ${{ steps.resolve.outputs.number }}
-      head-sha: ${{ steps.resolve.outputs.head-sha }}
     steps:
       - name: Resolve the open PR from trusted workflow-run metadata
         id: resolve
@@ -69,7 +68,6 @@ jobs:
             }
 
             core.setOutput('number', String(matches[0].number));
-            core.setOutput('head-sha', matches[0].head.sha);
 
   pr-gate:
     needs: resolve-pr

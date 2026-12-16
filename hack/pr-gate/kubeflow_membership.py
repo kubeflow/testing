@@ -163,7 +163,7 @@ def is_kubeflow_member(
 ) -> bool:
     """Check the authoritative ACL, raising on lookup errors.
 
-    Requires gh authenticated through GH_TOKEN or GITHUB_TOKEN.
+    Requires gh authenticated through GH_TOKEN.
     """
     if not re.fullmatch(LOGIN_PATTERN, username):
         raise ValueError(
@@ -199,13 +199,8 @@ def check_reopened_by_owner(
     repo: str,
     pr_number: int,
     owners: set[str],
-    action: str = '',
-    sender: str = '',
 ) -> str | None:
     """Check if the pull request was reopened by an owner."""
-    if action == 'reopened' and sender and sender.lower() in owners:
-        return sender
-
     try:
         result = subprocess.run(
             [
@@ -221,7 +216,9 @@ def check_reopened_by_owner(
             timeout=30,
         )
         pages = json.loads(result.stdout)
-        if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        if not isinstance(pages, list) or not all(
+            isinstance(page, list) for page in pages
+        ):
             raise RuntimeError(
                 f'Expected a list of events for PR #{pr_number} in {repo}.'
             )
@@ -243,8 +240,6 @@ def main() -> int:
     if not is_member:
         repo = os.environ.get('GH_REPO', '')
         pr_number_str = os.environ.get('PR_NUMBER', '')
-        action = os.environ.get('PR_ACTION', '')
-        sender = os.environ.get('PR_SENDER', '')
         default_branch = os.environ.get('DEFAULT_BRANCH', '')
         if repo and pr_number_str:
             try:
@@ -254,9 +249,7 @@ def main() -> int:
                     f'Invalid PR_NUMBER: {pr_number_str}'
                 ) from error
             owners = fetch_repo_owners(repo, default_branch)
-            reopened_by = check_reopened_by_owner(
-                repo, pr_number, owners, action=action, sender=sender
-            )
+            reopened_by = check_reopened_by_owner(repo, pr_number, owners)
 
     # Do not emit a negative result when fetching or parsing the ACL fails.
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
