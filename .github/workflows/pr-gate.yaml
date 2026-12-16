@@ -99,4 +99,3 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           pull-request-number: ${{ needs.resolve-pr.outputs.number }}
-          pull-request-head-sha: ${{ needs.resolve-pr.outputs.head-sha }}
