@@ -66,7 +66,7 @@ Gates pull requests from external contributors on a maintainer-triaged issue:
 For consuming repositories, use a split workflow pattern:
 
 1. A minimal `pull_request` signal workflow runs with no token permissions and does not check out or execute PR code.
-2. A privileged `workflow_run` workflow listens for the signal workflow's `requested` event, resolves the open PR from trusted workflow-run metadata, and invokes the composite action with that PR's number and head SHA.
+2. A privileged `workflow_run` workflow listens for the signal workflow's `requested` event, resolves the open PR from trusted workflow-run metadata, and invokes the composite action with that PR's number.
 
 Fork PRs may have an empty `workflow_run.pull_requests` array. Resolve the PR by matching the workflow run's head repository, branch, and SHA against open PRs, and continue only when exactly one PR matches. Do not use artifacts from the signal run or check out the PR head in the privileged workflow.
 
