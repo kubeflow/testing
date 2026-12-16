@@ -77,7 +77,6 @@ This repository's [signal workflow](.github/workflows/pr-gate-trigger.yaml) and 
   with:
     admission-label: ready
     pull-request-number: ${{ needs.resolve-pr.outputs.number }}
-    pull-request-head-sha: ${{ needs.resolve-pr.outputs.head-sha }}
 ```
 
 ## Common GitHub Workflows
