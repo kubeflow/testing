@@ -54,6 +54,27 @@ with `fetch-depth: 0` first so the base branch can be resolved:
       ^internal/starrocks/mysqldriver/
 ```
 
+### pr-gate
+
+Gates pull requests from external contributors on a maintainer-triaged issue:
+
+1. Looks up the PR author in [`kubeflow/internal-acls` `org.yaml`](https://github.com/kubeflow/internal-acls/blob/master/github-orgs/kubeflow/org.yaml); Kubeflow org admins and members pass without further checks. Dependabot and Renovate are exempt by default.
+2. Requires external PRs to target the default branch and reference a same-repository closing issue (`Fixes #N` in the PR description) that carries the maintainer admission label (`ready` by default). PRs targeting other branches are closed because GitHub does not link their closing issues.
+3. If the requirement is not met, the gate comments with guidance and closes the PR. If a maintainer in `OWNERS` reopens an auto-closed PR, it remains open.
+
+For consuming repositories, use a split workflow pattern:
+
+1. A minimal `pull_request` signal workflow runs with no token permissions and does not check out or execute PR code.
+2. A privileged `workflow_run` workflow listens for the signal workflow's `requested` event, resolves the open PR from trusted workflow-run metadata, and invokes the composite action with that PR's number. A Kubeflow org member approves the PR's workflow runs separately.
+
+This repository's [signal workflow](.github/workflows/pr-gate-trigger.yaml) and [privileged workflow](.github/workflows/pr-gate.yaml) are complete examples of this pattern. In the privileged job, invoke the action with the resolver outputs:
+
+```yaml
+- uses: kubeflow/testing/.github/actions/pr-gate@<commit-sha>
+  with:
+    pull-request-number: ${{ needs.resolve-pr.outputs.number }}
+```
+
 ## Common GitHub Workflows
 
 The following reusable workflows are available.

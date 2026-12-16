@@ -1,0 +1,220 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: PR Admission Gate
+description: >
+  Gate pull requests from external contributors on a maintainer-triaged issue.
+  Looks up the PR author in kubeflow/internal-acls org.yaml and exempts
+  configured bot accounts. External PRs must reference a same-repository
+  closing issue that carries the admission label; otherwise the action comments
+  and closes the PR. PRs reopened by a member of OWNERS stay open.
+
+  Runs hack/pr-gate/ from the checkout of kubeflow/testing that GitHub creates
+  for this action, so callers never vendor a copy and never check out untrusted
+  pull-request code. It is intended for workflow_run callers that provide the
+  resolved pull-request number.
+
+inputs:
+  github-token:
+    description: >
+      Token used to query kubeflow/internal-acls, inspect/edit the pull request
+      and linked issue. Defaults to github.token.
+    required: false
+    default: ${{ github.token }}
+  admission-label:
+    description: >
+      Label that must be present on the referenced same-repository issue before
+      an external pull request is admitted.
+    required: false
+    default: "ready"
+  exempt-bots:
+    description: >
+      Newline- or comma-separated list of bot logins exempted from the gate.
+      Blank entries and lines starting with # are ignored.
+    required: false
+    default: |
+      dependabot[bot]
+      renovate[bot]
+  pull-request-number:
+    description: >
+      Pull request number resolved from the workflow_run event.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Check if PR author is an exempted bot
+      id: bot-check
+      if: inputs.pull-request-number != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pull-request-number }}
+        EXEMPT_BOTS: ${{ inputs.exempt-bots }}
+      run: |
+        set -euo pipefail
+
+        pr_json="$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}")"
+        pr_state="$(jq -r '.state' <<<"${pr_json}")"
+        if [[ "${pr_state}" != "open" ]]; then
+          echo "::notice::PR #${PR_NUMBER} is not open; skipping the PR gate."
+          echo "should_run=false" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+        pr_author="$(jq -r '.user.login // empty' <<<"${pr_json}")"
+        if [[ -z "${pr_author}" ]]; then
+          echo "::error::Could not determine pull request author login."
+          exit 1
+        fi
+
+        is_exempt="false"
+        while IFS= read -r entry || [[ -n "${entry}" ]]; do
+          entry="${entry#"${entry%%[![:space:]]*}"}"
+          entry="${entry%"${entry##*[![:space:]]}"}"
+          if [[ -z "${entry}" || "${entry}" == \#* ]]; then
+            continue
+          fi
+          if [[ "${pr_author}" == "${entry}" ]]; then
+            is_exempt="true"
+            break
+          fi
+        done < <(printf '%s\n' "${EXEMPT_BOTS//,/$'\n'}")
+
+        if [[ "${is_exempt}" == "true" ]]; then
+          echo "::notice::PR author '${pr_author}' is an exempted bot account; skipping PR gate."
+        fi
+        echo "should_run=true" >> "${GITHUB_OUTPUT}"
+        echo "is_exempt=${is_exempt}" >> "${GITHUB_OUTPUT}"
+        echo "pr_author=${pr_author}" >> "${GITHUB_OUTPUT}"
+
+    - name: Set up Python
+      if: steps.bot-check.outputs.should_run == 'true' && steps.bot-check.outputs.is_exempt == 'false'
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+
+    - name: Install workflow script dependencies
+      if: steps.bot-check.outputs.should_run == 'true' && steps.bot-check.outputs.is_exempt == 'false'
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        action_root="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)"
+        script_dir="${action_root}/hack/pr-gate"
+        if [[ ! -f "${script_dir}/kubeflow_membership.py" ]]; then
+          echo "::error::PR gate scripts not found in ${script_dir}. The" \
+               "action expects to run from a checkout of kubeflow/testing."
+          exit 1
+        fi
+
+        python3 -m pip install --disable-pip-version-check --quiet \
+          -r "${script_dir}/requirements.txt"
+
+    - name: Look up PR author in Kubeflow internal-acls
+      id: membership-check
+      if: steps.bot-check.outputs.should_run == 'true' && steps.bot-check.outputs.is_exempt == 'false'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_AUTHOR: ${{ steps.bot-check.outputs.pr_author }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pull-request-number }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        set -euo pipefail
+
+        action_root="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)"
+        python3 "${action_root}/hack/pr-gate/kubeflow_membership.py"
+
+    - name: Check linked issue admission for external contributors
+      if: >-
+        steps.bot-check.outputs.should_run == 'true' &&
+        steps.bot-check.outputs.is_exempt == 'false' &&
+        steps.membership-check.outputs.is_member == 'false'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pull-request-number }}
+        ADMISSION_LABEL: ${{ inputs.admission-label }}
+        REOPENED_BY: ${{ steps.membership-check.outputs.reopened_by_owner }}
+      run: |
+        set -euo pipefail
+
+        pr_json="$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json closingIssuesReferences,state)"
+        if [[ "$(jq -r '.state' <<<"${pr_json}")" != "OPEN" ]]; then
+          echo "::notice::PR #${PR_NUMBER} is not open; skipping the PR gate."
+          exit 0
+        fi
+
+        ensure_current_pr() {
+          if [[ "$(gh pr view "${PR_NUMBER}" --repo "${GH_REPO}" --json state --jq '.state')" != "OPEN" ]]; then
+            echo "::notice::PR #${PR_NUMBER} was closed while the gate was running; skipping."
+            return 1
+          fi
+        }
+
+        if [[ -n "${REOPENED_BY}" ]]; then
+          echo "::notice::PR #${PR_NUMBER} was reopened by '${REOPENED_BY}' from OWNERS; keeping it open."
+          exit 0
+        fi
+
+        closure_message="$(cat <<EOF
+        PRs from external contributors must reference an issue in this repository that a maintainer has labeled \`${ADMISSION_LABEL}\`.
+
+        This PR does not currently meet that requirement. This is not a judgment on the quality of your contribution.
+
+        To continue, please work with maintainers to get the associated issue triaged and labeled \`${ADMISSION_LABEL}\`, add \`Fixes #<issue-number>\` to the PR description, and ask a maintainer to reopen this PR.
+
+        See the [contribution guidelines](https://www.kubeflow.org/docs/about/contributing/) for details.
+        EOF
+        )"
+
+        issue_number="$(jq --arg repo "${GH_REPO}" -r '
+          [.closingIssuesReferences[]
+          | select(
+              ((.repository.owner.login + "/" + .repository.name) | ascii_downcase)
+              == ($repo | ascii_downcase)
+            )
+          | .number][0] // empty' <<<"${pr_json}")"
+
+        if [[ -z "${issue_number}" ]]; then
+          printf '::error::No issue reference found for PR #%s. Add a same-repository closing reference (e.g., '\''Fixes #123'\'') on its own line in the PR description.\n' "${PR_NUMBER}"
+          if ! ensure_current_pr; then
+            exit 0
+          fi
+          gh pr comment "${PR_NUMBER}" --repo "${GH_REPO}" --body "${closure_message}"
+          gh pr close "${PR_NUMBER}" --repo "${GH_REPO}"
+          exit 1
+        fi
+
+        echo "Issue reference found: #${issue_number}"
+
+        issue_admitted="$(gh issue view "${issue_number}" --repo "${GH_REPO}" --json labels |
+            jq --arg label "${ADMISSION_LABEL}" -r 'any(.labels[]; .name == $label)')"
+        if [[ "${issue_admitted}" == "true" ]]; then
+          if ! ensure_current_pr; then
+            exit 0
+          fi
+          echo "::notice::Issue #${issue_number} has the '${ADMISSION_LABEL}' label; keeping PR #${PR_NUMBER} open."
+        else
+          echo "::error::Issue #${issue_number} does not contain the '${ADMISSION_LABEL}' label on it."
+          if ! ensure_current_pr; then
+            exit 0
+          fi
+          gh pr comment "${PR_NUMBER}" --repo "${GH_REPO}" --body "${closure_message}"
+          gh pr close "${PR_NUMBER}" --repo "${GH_REPO}"
+          exit 1
+        fi
