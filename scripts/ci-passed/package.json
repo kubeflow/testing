@@ -1,0 +1,16 @@
+{
+  "name": "ci-passed-publisher",
+  "version": "1.0.0",
+  "description": "Reusable CI passed publisher for Kubeflow projects",
+  "main": "ci_passed.js",
+  "scripts": {
+    "test": "echo \"Tests are in ../../tests/ci-passed/\""
+  },
+  "keywords": ["ci", "github-actions", "kubeflow"],
+  "author": "Kubeflow Authors",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@actions/core": "^1.10.1",
+    "@actions/github": "^6.0.0"
+  }
+}

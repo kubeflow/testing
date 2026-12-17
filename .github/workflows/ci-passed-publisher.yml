@@ -1,0 +1,144 @@
+# Copyright 2026 The Kubeflow Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: CI Passed Publisher (Reusable Workflow)
+
+on:
+  workflow_call:
+    inputs:
+      inventory_path:
+        description: 'Path to CI workflow inventory JSON in the calling repository (optional, will be generated if not provided)'
+        required: false
+        type: string
+        default: '.github/resources/ci-workflow-inventory.json'
+      base_branch:
+        description: 'Base branch name for PR checks'
+        required: false
+        type: string
+        default: 'master'
+      eligible_authors:
+        description: 'Comma-separated list of bot authors eligible for ci-passed publishing (e.g., dependabot[bot],renovate[bot])'
+        required: false
+        type: string
+        default: 'dependabot[bot]'
+
+jobs:
+  ci-passed-publisher:
+    name: Publish CI Passed Status
+    runs-on: ubuntu-latest
+    
+    # Only run on open pull requests (not on workflow_dispatch or other events)
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+    
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write  # Required to publish ci-passed status
+    
+    steps:
+      - name: Checkout testing repository (scripts)
+        uses: actions/checkout@v4
+        with:
+          repository: kubeflow/testing
+          path: testing
+          ref: master
+      
+      - name: Checkout calling repository (workflow inventory)
+        uses: actions/checkout@v4
+        with:
+          path: repo
+          fetch-depth: 0  # Need full history for base comparison
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: testing/scripts/ci-passed/package.json
+      
+      - name: Install Node.js dependencies
+        run: |
+          cd testing/scripts/ci-passed
+          npm ci
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install Python dependencies
+        run: |
+          cd testing/tests/ci-passed
+          pip install -r requirements.txt
+      
+      - name: Check if inventory exists
+        id: check_inventory
+        run: |
+          if [ -f "repo/${{ inputs.inventory_path }}" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Found CI workflow inventory at ${{ inputs.inventory_path }}"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "No inventory found at ${{ inputs.inventory_path }}, will generate one"
+          fi
+      
+      - name: Generate CI workflow inventory
+        if: steps.check_inventory.outputs.exists == 'false'
+        run: |
+          cd testing/tests/ci-passed
+          python generate_ci_workflow_inventory.py \
+            --repo-path "$GITHUB_WORKSPACE/repo" \
+            --workflows-dir ".github/workflows" \
+            --output "$GITHUB_WORKSPACE/inventory.json"
+          echo "Generated inventory:"
+          cat "$GITHUB_WORKSPACE/inventory.json" | head -20
+        env:
+          PYTHONPATH: ${{ github.workspace }}/testing/tests/ci-passed
+      
+      - name: Use provided inventory
+        if: steps.check_inventory.outputs.exists == 'true'
+        run: |
+          cp "repo/${{ inputs.inventory_path }}" "$GITHUB_WORKSPACE/inventory.json"
+          echo "Using existing inventory:"
+          cat "$GITHUB_WORKSPACE/inventory.json" | head -20
+      
+      - name: Run CI passed check
+        id: ci_check
+        run: |
+          cd testing/scripts/ci-passed
+          node ci_passed.js
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_REF: ${{ github.event.pull_request.head.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref || inputs.base_branch }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          INVENTORY_PATH: ${{ github.workspace }}/inventory.json
+          ELIGIBLE_AUTHORS: ${{ inputs.eligible_authors }}
+          REPO_PATH: ${{ github.workspace }}/repo
+      
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ steps.ci_check.outcome }}" == "success" ]; then
+            echo "CI Passed check completed successfully"
+            echo "All required workflows have passed for this PR."
+          elif [ "${{ steps.ci_check.outcome }}" == "failure" ]; then
+            echo "CI Passed check failed"
+            echo "Some required workflows have not completed or failed."
+          else
+            echo "CI Passed check status: ${{ steps.ci_check.outcome }}"
+          fi
