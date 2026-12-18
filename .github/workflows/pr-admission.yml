@@ -1,0 +1,64 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Closes pull requests from authors outside the Kubeflow organization unless
+# they close an issue in this repository labeled `ready-for-pr`.
+#
+# Runs on pull_request_target, which needs a repository Actions policy that
+# allows pull_request_target for this file's path only. Keep the file name:
+# renaming it breaks the gate until the policy is updated. Never add a step
+# that checks out or runs pull request code.
+name: PR Admission
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # Read kubeflow/internal-acls for the org membership check.
+      issues: read
+      pull-requests: write
+    steps:
+      - uses: droctothorpe/actions/pr-admission/gate@d98b81e391ff1108fa22b065520dbd5d2370b1cd
+        with:
+          label: ready-for-pr
+          exempt-users: |
+            dependabot[bot]
+            renovate[bot]
+            github-actions[bot]
+          # Trial only: maintainers listed here are gated so they can test the
+          # gate with their own pull requests. Remove after the trial.
+          gated-users: |
+            tariq-hasan
+          closure-message: |
+            Thanks for your contribution! Pull requests from contributors outside the Kubeflow
+            organization must close an issue in this repository that a maintainer has labeled
+            `ready-for-pr`. This is not a judgment on the quality of your contribution.
+
+            To continue, please open or find an issue describing the change, ask a maintainer to
+            comment `/ready` on it, add `Fixes #<issue-number>` on its own line in the pull
+            request description, and then reopen this pull request.
+
+            See the [contributing guide](https://github.com/kubeflow/testing/blob/master/CONTRIBUTING.md)
+            for details.
