@@ -57,8 +57,8 @@ jobs:
             `ready-for-pr`. This is not a judgment on the quality of your contribution.
 
             To continue, please open or find an issue describing the change, ask a maintainer to
-            comment `/ready` on it, add `Fixes #<issue-number>` on its own line in the pull
-            request description, and then reopen this pull request.
+            comment `/ready-for-pr` on it, add `Fixes #<issue-number>` on its own line in the
+            pull request description, and then reopen this pull request.
 
-            See the [contributing guide](https://github.com/kubeflow/testing/blob/master/CONTRIBUTING.md)
+            See the [Kubeflow contributing guide](https://www.kubeflow.org/docs/about/contributing/#when-creating-a-pull-request)
             for details.

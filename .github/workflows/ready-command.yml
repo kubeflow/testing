@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Labels an issue `ready-for-pr` when a Kubeflow organization member comments
-# `/ready` on its own line, so the PR Admission gate admits pull requests that
+# `/ready-for-pr` on its own line, so the PR Admission gate admits pull requests that
 # close it.
 name: Ready Command
 
@@ -25,7 +25,7 @@ permissions: {}
 
 jobs:
   ready:
-    if: ${{ !github.event.issue.pull_request && contains(github.event.comment.body, '/ready') }}
+    if: ${{ !github.event.issue.pull_request && contains(github.event.comment.body, '/ready-for-pr') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -34,4 +34,5 @@ jobs:
     steps:
       - uses: droctothorpe/actions/pr-admission/ready@d98b81e391ff1108fa22b065520dbd5d2370b1cd
         with:
+          command: /ready-for-pr
           label: ready-for-pr
