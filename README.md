@@ -88,6 +88,53 @@ jobs:
     uses: kubeflow/testing/.github/workflows/gh-workflow-approve.yaml@<commit-sha>
 ```
 
+### check-pr-title
+
+Checks that a pull request title follows [Conventional Commits](https://www.conventionalcommits.org),
+for example `feat(trainer): add a runtime`, using
+[action-semantic-pull-request](https://github.com/amannn/action-semantic-pull-request). It needs
+only `pull-requests: read` and checks out no code, so it runs on fork pull requests from a plain
+`pull_request` trigger.
+
+The allowed types default to the Kubeflow-wide list in
+[`check-pr-title.yaml`](.github/workflows/check-pr-title.yaml). Subprojects pass only what differs:
+
+| Input | Default | Meaning |
+|---|---|---|
+| `types` | Kubeflow-wide list | Allowed types, one per line |
+| `scopes` | empty (any scope) | Allowed scopes, one per line |
+| `require-scope` | `false` | Fail titles with no scope |
+| `ignore-labels` | `do-not-merge/work-in-progress`, `dependencies` | Skip the check on these labels |
+
+Add this workflow to the calling repository as `.github/workflows/pr-title.yaml`:
+
+```yaml
+name: PR Title
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check-pr-title:
+    uses: kubeflow/testing/.github/workflows/check-pr-title.yaml@<commit-sha>
+    with:
+      scopes: |
+        trainer
+        docs
+```
+
 ## Contributing
 
 We welcome contributions to enhance support for common Kubeflow infrastructure! Please see our
