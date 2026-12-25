@@ -56,13 +56,13 @@ with `fetch-depth: 0` first so the base branch can be resolved:
 
 ### pr-gate
 
-Gates pull requests from external contributors on a maintainer-triaged issue:
+Gates pull requests from contributors not listed in `OWNERS` on a maintainer-triaged issue:
 
-1. Looks up the PR author in [`kubeflow/internal-acls` `org.yaml`](https://github.com/kubeflow/internal-acls/blob/master/github-orgs/kubeflow/org.yaml); Kubeflow org admins and members pass without further checks. Dependabot and Renovate are exempt by default.
-2. Requires external PRs to target the default branch and reference a same-repository closing issue (`Fixes #N` in the PR description) that carries the maintainer admission label (`ready` by default). PRs targeting other branches are closed because GitHub does not link their closing issues.
+1. Checks the PR author against the repository's `OWNERS` file (`approvers` and `reviewers`) on the default branch; listed owners pass without further checks. Dependabot, GitHub Actions (`github-actions[bot]`), and Renovate are exempt by default.
+2. Requires non-owner PRs to target the default branch and reference a same-repository closing issue (`Fixes #N` in the PR description) that carries the maintainer admission label (`ready-for-pr` by default). PRs targeting other branches are closed because GitHub does not link their closing issues.
 3. If the requirement is not met, the gate comments with guidance and closes the PR. If a maintainer in `OWNERS` reopens an auto-closed PR, it remains open.
 
-For consuming repositories, use a split workflow pattern:
+For consuming repositories, the default pattern is a split `pull_request` + `workflow_run` workflow:
 
 1. A minimal `pull_request` signal workflow runs with no token permissions and does not check out or execute PR code.
 2. A privileged `workflow_run` workflow listens for the signal workflow's `requested` event, resolves the open PR from trusted workflow-run metadata, and invokes the composite action with that PR's number. A Kubeflow org member approves the PR's workflow runs separately.
@@ -73,6 +73,12 @@ This repository's [signal workflow](.github/workflows/pr-gate-trigger.yaml) and 
 - uses: kubeflow/testing/.github/actions/pr-gate@<commit-sha>
   with:
     pull-request-number: ${{ needs.resolve-pr.outputs.number }}
+```
+
+Repositories that opt in to `pull_request_target` can invoke the action directly without passing `pull-request-number` (it defaults to `github.event.pull_request.number`):
+
+```yaml
+- uses: kubeflow/testing/.github/actions/pr-gate@<commit-sha>
 ```
 
 ## Common GitHub Workflows

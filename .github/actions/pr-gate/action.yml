@@ -14,30 +14,31 @@
 
 name: PR Admission Gate
 description: >
-  Gate pull requests from external contributors on a maintainer-triaged issue.
-  Looks up the PR author in kubeflow/internal-acls org.yaml and exempts
-  configured bot accounts. External PRs must reference a same-repository
-  closing issue that carries the admission label; otherwise the action comments
-  and closes the PR. PRs reopened by a member of OWNERS stay open.
+  Gate pull requests from contributors not listed in OWNERS on a
+  maintainer-triaged issue. Checks the PR author against the repository's
+  OWNERS file on the default branch and exempts configured bot accounts.
+  Non-owner PRs must reference a same-repository closing issue that carries
+  the admission label; otherwise the action comments and closes the PR. PRs
+  reopened by a member of OWNERS stay open.
 
   Runs hack/pr-gate/ from the checkout of kubeflow/testing that GitHub creates
   for this action, so callers never vendor a copy and never check out untrusted
-  pull-request code. It is intended for workflow_run callers that provide the
-  resolved pull-request number.
+  pull-request code. Supports workflow_run callers (via pull-request-number) as
+  the default pattern and pull_request_target callers as an opt-in.
 
 inputs:
   github-token:
     description: >
-      Token used to query kubeflow/internal-acls, inspect/edit the pull request
-      and linked issue. Defaults to github.token.
+      Token used to read the repository's OWNERS file and inspect/edit the pull
+      request and linked issue. Defaults to github.token.
     required: false
     default: ${{ github.token }}
   admission-label:
     description: >
       Label that must be present on the referenced same-repository issue before
-      an external pull request is admitted.
+      a pull request is admitted.
     required: false
-    default: "ready"
+    default: "ready-for-pr"
   exempt-bots:
     description: >
       Newline- or comma-separated list of bot logins exempted from the gate.
@@ -45,11 +46,15 @@ inputs:
     required: false
     default: |
       dependabot[bot]
+      github-actions[bot]
       renovate[bot]
   pull-request-number:
     description: >
-      Pull request number resolved from the workflow_run event.
-    required: true
+      Pull request number to evaluate. Pass the resolved PR number when calling
+      from workflow_run; defaults to github.event.pull_request.number for
+      pull_request_target callers.
+    required: false
+    default: ${{ github.event.pull_request.number }}
 
 runs:
   using: composite
@@ -122,8 +127,8 @@ runs:
         python3 -m pip install --disable-pip-version-check --quiet \
           -r "${script_dir}/requirements.txt"
 
-    - name: Look up PR author in Kubeflow internal-acls
-      id: membership-check
+    - name: Check PR author against repository OWNERS
+      id: owners-check
       if: steps.bot-check.outputs.should_run == 'true' && steps.bot-check.outputs.is_exempt == 'false'
       shell: bash
       env:
@@ -138,18 +143,18 @@ runs:
         action_root="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)"
         python3 "${action_root}/hack/pr-gate/kubeflow_membership.py"
 
-    - name: Check linked issue admission for external contributors
+    - name: Check linked issue admission for non-OWNERS contributors
       if: >-
         steps.bot-check.outputs.should_run == 'true' &&
         steps.bot-check.outputs.is_exempt == 'false' &&
-        steps.membership-check.outputs.is_member == 'false'
+        steps.owners-check.outputs.is_owner == 'false'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         GH_REPO: ${{ github.repository }}
         PR_NUMBER: ${{ inputs.pull-request-number }}
         ADMISSION_LABEL: ${{ inputs.admission-label }}
-        REOPENED_BY: ${{ steps.membership-check.outputs.reopened_by_owner }}
+        REOPENED_BY: ${{ steps.owners-check.outputs.reopened_by_owner }}
       run: |
         set -euo pipefail
 
@@ -172,7 +177,7 @@ runs:
         fi
 
         closure_message="$(cat <<EOF
-        PRs from external contributors must reference an issue in this repository that a maintainer has labeled \`${ADMISSION_LABEL}\`.
+        PRs from contributors not listed in this repository's OWNERS file must reference an issue in this repository that a maintainer has labeled \`${ADMISSION_LABEL}\`.
 
         This PR does not currently meet that requirement. This is not a judgment on the quality of your contribution.
 

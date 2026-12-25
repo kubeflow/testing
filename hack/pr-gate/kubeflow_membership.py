@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Look up Kubeflow GitHub org membership and repository OWNERS permissions."""
+"""Look up repository OWNERS permissions for the PR admission gate."""
 
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ from typing import Any
 
 import yaml
 
-ACL_PATH = 'repos/kubeflow/internal-acls/contents/github-orgs/kubeflow/org.yaml?ref=master'
 LOGIN_PATTERN = r'[A-Za-z0-9][A-Za-z0-9-]{0,38}'
 
 
@@ -43,33 +42,6 @@ class _UniqueKeySafeLoader(yaml.SafeLoader):
                 node.start_mark,
             )
         return mapping
-
-
-def _parse_members(yaml_text: str) -> set[str]:
-    try:
-        org = yaml.load(yaml_text, Loader=_UniqueKeySafeLoader)['orgs'][
-            'kubeflow'
-        ]
-        groups = [org['admins'], org['members']]
-    except (yaml.YAMLError, KeyError, TypeError) as error:
-        raise RuntimeError(
-            'Invalid Kubeflow ACL membership data. Verify org.yaml contains Kubeflow admins and members before retrying.'
-        ) from error
-
-    if any(not isinstance(group, list) for group in groups) or any(
-        not isinstance(login, str) or not re.fullmatch(LOGIN_PATTERN, login)
-        for group in groups
-        for login in group
-    ):
-        raise RuntimeError(
-            'Invalid Kubeflow ACL member lists. Expected lists of GitHub usernames; verify org.yaml before retrying.'
-        )
-    members = {login.lower() for group in groups for login in group}
-    if not members:
-        raise RuntimeError(
-            'Empty Kubeflow ACL membership data. Verify org.yaml before retrying.'
-        )
-    return members
 
 
 def parse_owners(yaml_text: str) -> set[str]:
@@ -106,29 +78,6 @@ def parse_owners(yaml_text: str) -> set[str]:
     return owners
 
 
-def fetch_kubeflow_members() -> set[str]:
-    """Fetch and parse member logins from kubeflow/internal-acls org.yaml."""
-    try:
-        result = subprocess.run(
-            [
-                'gh',
-                'api',
-                ACL_PATH,
-                '--header',
-                'Accept: application/vnd.github.raw+json',
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise RuntimeError(
-            'Could not fetch Kubeflow internal-acls membership. Check GitHub access and rerun the workflow.'
-        ) from error
-    return _parse_members(result.stdout)
-
-
 def fetch_repo_owners(repo: str, default_branch: str) -> set[str]:
     """Fetch OWNERS from the base repository's trusted default branch."""
     if not default_branch:
@@ -158,20 +107,13 @@ def fetch_repo_owners(repo: str, default_branch: str) -> set[str]:
     return parse_owners(result.stdout)
 
 
-def is_kubeflow_member(
-    username: str, members: set[str] | None = None
-) -> bool:
-    """Check the authoritative ACL, raising on lookup errors.
-
-    Requires gh authenticated through GH_TOKEN.
-    """
+def is_repo_owner(username: str, owners: set[str]) -> bool:
+    """Check whether the GitHub username is listed in OWNERS."""
     if not re.fullmatch(LOGIN_PATTERN, username):
         raise ValueError(
-            'Provide a valid GitHub username for membership lookup.'
+            'Provide a valid GitHub username for OWNERS lookup.'
         )
-    if members is None:
-        members = fetch_kubeflow_members()
-    return username.lower() in members
+    return username.lower() in owners
 
 
 def find_reopened_by_owner(
@@ -233,30 +175,29 @@ def check_reopened_by_owner(
 
 def main() -> int:
     pr_author = os.environ['PR_AUTHOR']
-    members = fetch_kubeflow_members()
-    is_member = is_kubeflow_member(pr_author, members=members)
+    repo = os.environ['GH_REPO']
+    default_branch = os.environ['DEFAULT_BRANCH']
+    owners = fetch_repo_owners(repo, default_branch)
+    is_owner = is_repo_owner(pr_author, owners)
 
     reopened_by: str | None = None
-    if not is_member:
-        repo = os.environ.get('GH_REPO', '')
+    if not is_owner:
         pr_number_str = os.environ.get('PR_NUMBER', '')
-        default_branch = os.environ.get('DEFAULT_BRANCH', '')
-        if repo and pr_number_str:
+        if pr_number_str:
             try:
                 pr_number = int(pr_number_str)
             except ValueError as error:
                 raise ValueError(
                     f'Invalid PR_NUMBER: {pr_number_str}'
                 ) from error
-            owners = fetch_repo_owners(repo, default_branch)
             reopened_by = check_reopened_by_owner(repo, pr_number, owners)
 
-    # Do not emit a negative result when fetching or parsing the ACL fails.
+    # Do not emit a negative result when fetching or parsing OWNERS fails.
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-        output.write(f'is_member={str(is_member).lower()}\n')
+        output.write(f'is_owner={str(is_owner).lower()}\n')
         if reopened_by:
             output.write(f'reopened_by_owner={reopened_by}\n')
-    print(f'Kubeflow internal-acls membership: {is_member}')
+    print(f'Repository OWNERS membership: {is_owner}')
     if reopened_by:
         print(f'PR reopened by owner: {reopened_by}')
     return 0
@@ -266,5 +207,5 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Exception as error:
-        print(f'Membership lookup failed: {error}', file=sys.stderr)
+        print(f'OWNERS lookup failed: {error}', file=sys.stderr)
         raise SystemExit(1)
