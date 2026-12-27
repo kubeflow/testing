@@ -58,7 +58,7 @@ with `fetch-depth: 0` first so the base branch can be resolved:
 
 Gates pull requests from contributors not listed in `OWNERS` on a maintainer-triaged issue:
 
-1. Checks the PR author against the repository's `OWNERS` file (`approvers` and `reviewers`) on the default branch; listed owners pass without further checks. Dependabot, GitHub Actions (`github-actions[bot]`), and Renovate are exempt by default.
+1. Checks the PR author against the repository's `OWNERS` files (root and subdirectories; `approvers` and `reviewers`) on the default branch; listed owners pass without further checks. Dependabot, GitHub Actions (`github-actions[bot]`), and Renovate are exempt by default.
 2. Requires non-owner PRs to target the default branch and reference a same-repository closing issue (`Fixes #N` in the PR description) that carries the maintainer admission label (`ready-for-pr` by default). PRs targeting other branches are closed because GitHub does not link their closing issues.
 3. If the requirement is not met, the gate comments with guidance and closes the PR. If a maintainer in `OWNERS` reopens an auto-closed PR, it remains open.
 

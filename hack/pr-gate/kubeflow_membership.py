@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from typing import Any
 
 import yaml
@@ -44,17 +45,19 @@ class _UniqueKeySafeLoader(yaml.SafeLoader):
         return mapping
 
 
-def parse_owners(yaml_text: str) -> set[str]:
+def parse_owners(yaml_text: str, path: str = 'OWNERS') -> set[str]:
     """Parse approvers and reviewers from an OWNERS file."""
     try:
         data = yaml.load(yaml_text, Loader=_UniqueKeySafeLoader)
     except (yaml.YAMLError, KeyError, TypeError) as error:
         raise RuntimeError(
-            'Invalid OWNERS data. Verify the OWNERS file contains valid YAML before retrying.'
+            f'Invalid OWNERS data in {path}. Verify the file contains valid YAML before retrying.'
         ) from error
 
+    if data is None:
+        return set()
     if not isinstance(data, dict):
-        raise RuntimeError('Invalid OWNERS format: expected mapping.')
+        raise RuntimeError(f'Invalid OWNERS format in {path}: expected mapping.')
 
     owners: set[str] = set()
     for key in ('approvers', 'reviewers'):
@@ -66,22 +69,16 @@ def parse_owners(yaml_text: str) -> set[str]:
             for login in group
         ):
             raise RuntimeError(
-                f'Invalid {key} list in OWNERS file. Expected list of GitHub usernames.'
+                f'Invalid {key} list in {path}. Expected list of GitHub usernames.'
             )
         for login in group:
             owners.add(login.lower())
-
-    if not owners:
-        raise RuntimeError(
-            'Empty or invalid OWNERS file. Verify approvers or reviewers are specified.'
-        )
     return owners
 
 
-def fetch_repo_owners(repo: str, default_branch: str) -> set[str]:
-    """Fetch OWNERS from the base repository's trusted default branch."""
-    if not default_branch:
-        raise ValueError('A repository default branch is required to fetch OWNERS.')
+def _list_owners_blobs(repo: str, default_branch: str) -> list[tuple[str, str]]:
+    """List (path, sha) for all regular OWNERS files on the default branch."""
+    branch_ref = urllib.parse.quote(default_branch, safe='')
     try:
         result = subprocess.run(
             [
@@ -89,22 +86,97 @@ def fetch_repo_owners(repo: str, default_branch: str) -> set[str]:
                 'api',
                 '--method',
                 'GET',
-                f'repos/{repo}/contents/OWNERS',
+                f'repos/{repo}/git/trees/{branch_ref}',
                 '--raw-field',
-                f'ref={default_branch}',
-                '--header',
-                'Accept: application/vnd.github.raw+json',
+                'recursive=1',
             ],
             check=True,
             capture_output=True,
             text=True,
             timeout=30,
         )
-    except (OSError, subprocess.SubprocessError) as error:
+        tree_data = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
         raise RuntimeError(
-            f'Could not fetch OWNERS file for {repo}. Check repository access and rerun the workflow.'
+            f'Could not list OWNERS files for {repo} on {default_branch}. '
+            'Check repository access and rerun the workflow.'
         ) from error
-    return parse_owners(result.stdout)
+
+    if not isinstance(tree_data, dict) or not isinstance(
+        tree_data.get('tree'), list
+    ):
+        raise RuntimeError(
+            f'Unexpected git tree response for {repo} on {default_branch}.'
+        )
+    if tree_data.get('truncated'):
+        raise RuntimeError(
+            f'Git tree response for {repo} on {default_branch} was truncated; '
+            'cannot reliably enumerate all OWNERS files.'
+        )
+
+    blobs: list[tuple[str, str]] = []
+    for entry in tree_data['tree']:
+        if (
+            not isinstance(entry, dict)
+            or entry.get('type') != 'blob'
+            or entry.get('mode') == '120000'
+        ):
+            continue
+        path = entry.get('path')
+        if not isinstance(path, str) or not (
+            path == 'OWNERS' or path.endswith('/OWNERS')
+        ):
+            continue
+        sha = entry.get('sha')
+        if not isinstance(sha, str) or not sha:
+            raise RuntimeError(f'Missing blob SHA for {path} in {repo}.')
+        blobs.append((path, sha))
+
+    if not blobs:
+        raise RuntimeError(
+            f'No OWNERS files found for {repo} on {default_branch}.'
+        )
+    return blobs
+
+
+def fetch_repo_owners(repo: str, default_branch: str) -> set[str]:
+    """Fetch all OWNERS files (root and subdirectories) from the default branch."""
+    if not default_branch:
+        raise ValueError('A repository default branch is required to fetch OWNERS.')
+
+    owners: set[str] = set()
+    seen_shas: set[str] = set()
+    for path, sha in _list_owners_blobs(repo, default_branch):
+        if sha in seen_shas:
+            continue
+        seen_shas.add(sha)
+        try:
+            result = subprocess.run(
+                [
+                    'gh',
+                    'api',
+                    '--method',
+                    'GET',
+                    f'repos/{repo}/git/blobs/{sha}',
+                    '--header',
+                    'Accept: application/vnd.github.raw',
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError(
+                f'Could not fetch {path} for {repo}. Check repository access and rerun the workflow.'
+            ) from error
+        owners.update(parse_owners(result.stdout, path=path))
+
+    if not owners:
+        raise RuntimeError(
+            f'Empty or invalid OWNERS files in {repo}. Verify approvers or reviewers are specified.'
+        )
+    return owners
 
 
 def is_repo_owner(username: str, owners: set[str]) -> bool:

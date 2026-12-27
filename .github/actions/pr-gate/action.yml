@@ -16,10 +16,10 @@ name: PR Admission Gate
 description: >
   Gate pull requests from contributors not listed in OWNERS on a
   maintainer-triaged issue. Checks the PR author against the repository's
-  OWNERS file on the default branch and exempts configured bot accounts.
-  Non-owner PRs must reference a same-repository closing issue that carries
-  the admission label; otherwise the action comments and closes the PR. PRs
-  reopened by a member of OWNERS stay open.
+  OWNERS files (root and subdirectories) on the default branch and exempts
+  configured bot accounts. Non-owner PRs must reference a same-repository
+  closing issue that carries the admission label; otherwise the action comments
+  and closes the PR. PRs reopened by a member of OWNERS stay open.
 
   Runs hack/pr-gate/ from the checkout of kubeflow/testing that GitHub creates
   for this action, so callers never vendor a copy and never check out untrusted
@@ -29,7 +29,7 @@ description: >
 inputs:
   github-token:
     description: >
-      Token used to read the repository's OWNERS file and inspect/edit the pull
+      Token used to read the repository's OWNERS files and inspect/edit the pull
       request and linked issue. Defaults to github.token.
     required: false
     default: ${{ github.token }}
@@ -177,7 +177,7 @@ runs:
         fi
 
         closure_message="$(cat <<EOF
-        PRs from contributors not listed in this repository's OWNERS file must reference an issue in this repository that a maintainer has labeled \`${ADMISSION_LABEL}\`.
+        PRs from contributors not listed in this repository's OWNERS files must reference an issue in this repository that a maintainer has labeled \`${ADMISSION_LABEL}\`.
 
         This PR does not currently meet that requirement. This is not a judgment on the quality of your contribution.
 
