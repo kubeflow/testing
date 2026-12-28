@@ -12,12 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# This workflow warns and then closes issues and PRs that have had no activity for a specified amount of time.
+# This workflow runs the shared stale workflow on this repository.
 #
-# You can adjust the behavior by modifying this file.
-# For more information, see:
-# https://github.com/actions/stale
+# You can adjust this repository's policy by modifying the inputs below.
+# The implementation is in gh-workflow-stale.yaml.
 name: Mark stale issues and pull requests
+
+permissions:
+  actions: write
+  issues: write
+  pull-requests: write
 
 on:
   schedule:
@@ -25,32 +29,9 @@ on:
 
 jobs:
   stale:
-    runs-on: ubuntu-latest
-    permissions:
-      issues: write
-      pull-requests: write
-
-    steps:
-      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          days-before-stale: 90
-          days-before-close: 20
-          stale-issue-message: >
-            This issue has been automatically marked as stale because it has not had
-            recent activity. It will be closed if no further activity occurs. Thank you
-            for your contributions.
-          close-issue-message: >
-            This issue has been automatically closed because it has not had recent
-            activity. Please comment "/reopen" to reopen it.
-          stale-issue-label: lifecycle/stale
-          exempt-issue-labels: lifecycle/frozen
-          stale-pr-message: >
-            This pull request has been automatically marked as stale because it has not had
-            recent activity. It will be closed if no further activity occurs. Thank you
-            for your contributions.
-          close-pr-message: >
-            This pull request has been automatically closed because it has not had recent
-            activity. Please comment "/reopen" to reopen it.
-          stale-pr-label: lifecycle/stale
-          exempt-pr-labels: lifecycle/frozen
+    uses: ./.github/workflows/gh-workflow-stale.yaml
+    with:
+      days-before-stale: 90
+      days-before-close: 20
+      exempt-issue-labels: lifecycle/frozen
+      exempt-pr-labels: lifecycle/frozen
