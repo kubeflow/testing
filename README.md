@@ -81,6 +81,36 @@ Repositories that opt in to `pull_request_target` can invoke the action directly
 - uses: kubeflow/testing/.github/actions/pr-gate@<commit-sha>
 ```
 
+### ready-for-pr
+
+Adds the `ready-for-pr` label to an issue when a user listed in the repository's `OWNERS` files
+comments `/ready-for-pr` on a line of its own. This is the label that the [pr-gate](#pr-gate) action
+requires on the linked issue. The command is ignored on pull requests and for users not in `OWNERS`.
+
+Add this workflow to the calling repository as `.github/workflows/ready-for-pr.yaml`:
+
+```yaml
+name: Ready for PR
+
+on:
+  issue_comment: # zizmor: ignore[dangerous-triggers] no pull request code is checked out or run
+    types:
+      - created
+
+permissions: {}
+
+jobs:
+  ready-for-pr:
+    if: ${{ !github.event.issue.pull_request && contains(github.event.comment.body, '/ready-for-pr') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: kubeflow/testing/.github/actions/ready-for-pr@<commit-sha>
+```
+
 ## Common GitHub Workflows
 
 The following reusable workflows are available.
