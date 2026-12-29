@@ -1,0 +1,102 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Ready for PR
+description: >
+  Add the PR admission label to an issue when a user listed in the repository's
+  OWNERS files comments /ready-for-pr on a line of its own. OWNERS files (root
+  and subdirectories) are read from the default branch with the same lookup as
+  the pr-gate action. Must be called from an issue_comment workflow.
+
+inputs:
+  github-token:
+    description: >
+      Token used to read the repository's OWNERS files and label the issue.
+      Defaults to github.token.
+    required: false
+    default: ${{ github.token }}
+  admission-label:
+    description: >
+      Label to add to the issue. Must match the admission-label of the pr-gate
+      action.
+    required: false
+    default: "ready-for-pr"
+
+runs:
+  using: composite
+  steps:
+    - name: Check the comment for the command
+      id: command
+      if: >-
+        github.event_name == 'issue_comment' &&
+        !github.event.issue.pull_request &&
+        github.event.comment.user.type == 'User'
+      shell: bash
+      env:
+        COMMENT_BODY: ${{ github.event.comment.body }}
+      run: |
+        set -euo pipefail
+
+        # Act only on /ready-for-pr on a line of its own, as Prow does.
+        if grep -Eq '^/ready-for-pr[[:space:]]*$' <<<"${COMMENT_BODY}"; then
+          echo "found=true" >> "${GITHUB_OUTPUT}"
+        else
+          echo "::notice::The comment has no /ready-for-pr line; skipping."
+        fi
+
+    - name: Set up Python
+      if: steps.command.outputs.found == 'true'
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+
+    - name: Check commenter against repository OWNERS
+      id: owners-check
+      if: steps.command.outputs.found == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        # The lookup checks whichever login is passed as PR_AUTHOR.
+        PR_AUTHOR: ${{ github.event.comment.user.login }}
+      run: |
+        set -euo pipefail
+
+        script_dir="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)/hack/pr-gate"
+        python3 -m pip install --disable-pip-version-check --quiet \
+          -r "${script_dir}/requirements.txt"
+        python3 "${script_dir}/kubeflow_membership.py"
+
+    - name: Label the issue
+      if: steps.command.outputs.found == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        ISSUE_NUMBER: ${{ github.event.issue.number }}
+        COMMENTER: ${{ github.event.comment.user.login }}
+        ADMISSION_LABEL: ${{ inputs.admission-label }}
+        IS_OWNER: ${{ steps.owners-check.outputs.is_owner }}
+      run: |
+        set -euo pipefail
+
+        if [[ "${IS_OWNER}" != "true" ]]; then
+          echo "::notice::'${COMMENTER}' is not listed in OWNERS; not labeling issue #${ISSUE_NUMBER}."
+          exit 0
+        fi
+
+        gh api --method POST "repos/${GH_REPO}/issues/${ISSUE_NUMBER}/labels" \
+          --raw-field "labels[]=${ADMISSION_LABEL}" --silent
+        echo "::notice::Added the '${ADMISSION_LABEL}' label to issue #${ISSUE_NUMBER}."
