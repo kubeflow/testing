@@ -1,0 +1,119 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Test Install CLI Tools Action
+
+on:
+  pull_request:
+    paths:
+      - .github/actions/install-cli-tools/**
+      - .github/workflows/install-cli-tools.yaml
+  push:
+    branches:
+      - master
+    paths:
+      - .github/actions/install-cli-tools/**
+      - .github/workflows/install-cli-tools.yaml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-all-tools:
+    name: Install all default CLI tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install all default CLI tools
+        id: cli-tools
+        uses: ./.github/actions/install-cli-tools
+
+      - name: Verify installed binaries and versions
+        shell: bash
+        env:
+          BIN_DIR: ${{ steps.cli-tools.outputs.bin-dir }}
+          KIND_PATH: ${{ steps.cli-tools.outputs.kind-path }}
+          KUBECTL_PATH: ${{ steps.cli-tools.outputs.kubectl-path }}
+          HELM_PATH: ${{ steps.cli-tools.outputs.helm-path }}
+          KUSTOMIZE_PATH: ${{ steps.cli-tools.outputs.kustomize-path }}
+        run: |
+          set -euo pipefail
+
+          test "$(command -v kind)" = "${KIND_PATH}"
+          test "$(command -v kubectl)" = "${KUBECTL_PATH}"
+          test "$(command -v helm)" = "${HELM_PATH}"
+          test "$(command -v kustomize)" = "${KUSTOMIZE_PATH}"
+          test "${KIND_PATH}" = "${BIN_DIR}/kind"
+
+          kind version | grep -Fq "kind v0.33.0 "
+          kubectl version --client | grep -Fq "Client Version: v1.37.0"
+          helm version --short | grep -Fq "v3.20.2"
+          kustomize version | grep -Fq "v5.8.3"
+
+  test-subset-and-custom-versions:
+    name: Install subset with custom versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install kubectl and helm only
+        id: cli-tools
+        uses: ./.github/actions/install-cli-tools
+        with:
+          tools: |
+            # Verify multiline parsing and comments
+            kubectl
+            helm
+          kubectl-version: "1.35.0"
+          helm-version: "v3.18.6"
+          enable-cache: "false"
+
+      - name: Verify subset outputs and versions
+        shell: bash
+        env:
+          BIN_DIR: ${{ steps.cli-tools.outputs.bin-dir }}
+          KIND_PATH: ${{ steps.cli-tools.outputs.kind-path }}
+          KUBECTL_PATH: ${{ steps.cli-tools.outputs.kubectl-path }}
+          HELM_PATH: ${{ steps.cli-tools.outputs.helm-path }}
+          KUSTOMIZE_PATH: ${{ steps.cli-tools.outputs.kustomize-path }}
+        run: |
+          set -euo pipefail
+
+          test -z "${KIND_PATH}"
+          test -z "${KUSTOMIZE_PATH}"
+          test ! -e "${BIN_DIR}/kind"
+          test ! -e "${BIN_DIR}/kustomize"
+
+          test "$(command -v kubectl)" = "${KUBECTL_PATH}"
+          test "$(command -v helm)" = "${HELM_PATH}"
+
+          kubectl version --client | grep -Fq "Client Version: v1.35.0"
+          helm version --short | grep -Fq "v3.18.6"

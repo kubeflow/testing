@@ -54,6 +54,21 @@ with `fetch-depth: 0` first so the base branch can be resolved:
       ^internal/starrocks/mysqldriver/
 ```
 
+### install-cli-tools
+
+Installs pinned, SHA-256 verified cluster CLI tools (`kind`, `kubectl`, `helm`, `kustomize`),
+caches the tool directory across runs, and prepends it to `PATH`:
+
+```yaml
+- uses: kubeflow/testing/.github/actions/install-cli-tools@<commit-sha>
+  with:
+    tools: kind,kubectl,helm,kustomize
+    kind-version: v0.33.0
+    kubectl-version: v1.37.0
+    helm-version: v3.20.2
+    kustomize-version: v5.8.3
+```
+
 ### pr-gate
 
 Gates pull requests from contributors not listed in `OWNERS` on a maintainer-triaged issue:
