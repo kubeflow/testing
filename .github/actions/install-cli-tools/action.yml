@@ -1,0 +1,113 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Install Cluster CLI Tools
+description: >
+  Install pinned, SHA-256 verified cluster CLI tools (kind, kubectl, helm,
+  kustomize) for Kubeflow CI workflows, cache the tool directory across runs,
+  and prepend it to PATH.
+
+inputs:
+  tools:
+    description: >
+      Comma- or newline-separated list of CLI tools to install. Supported
+      values: kind, kubectl, helm, kustomize. Blank lines and # comments are
+      ignored.
+    required: false
+    default: "kind,kubectl,helm,kustomize"
+  kind-version:
+    description: Version of kind to install (e.g. v0.33.0 or 0.33.0).
+    required: false
+    default: "v0.33.0"
+  kubectl-version:
+    description: Version of kubectl to install (e.g. v1.37.0 or 1.37.0).
+    required: false
+    default: "v1.37.0"
+  helm-version:
+    description: Version of Helm to install (e.g. v3.20.2 or 3.20.2).
+    required: false
+    default: "v3.20.2"
+  kustomize-version:
+    description: Version of kustomize to install (e.g. v5.8.3 or 5.8.3).
+    required: false
+    default: "v5.8.3"
+  install-dir:
+    description: >
+      Directory where binaries are installed and added to PATH. Leave empty to
+      use a dedicated directory under RUNNER_TEMP.
+    required: false
+    default: ""
+  enable-cache:
+    description: Whether to cache installed CLI binaries via actions/cache.
+    required: false
+    default: "true"
+
+outputs:
+  bin-dir:
+    description: Absolute path to the directory containing installed binaries.
+    value: ${{ steps.install.outputs.bin-dir }}
+  kind-path:
+    description: Absolute path to the installed kind binary, or empty if not requested.
+    value: ${{ steps.install.outputs.kind-path }}
+  kubectl-path:
+    description: Absolute path to the installed kubectl binary, or empty if not requested.
+    value: ${{ steps.install.outputs.kubectl-path }}
+  helm-path:
+    description: Absolute path to the installed helm binary, or empty if not requested.
+    value: ${{ steps.install.outputs.helm-path }}
+  kustomize-path:
+    description: Absolute path to the installed kustomize binary, or empty if not requested.
+    value: ${{ steps.install.outputs.kustomize-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve CLI tool configuration and cache key
+      id: resolve
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        TOOLS: ${{ inputs.tools }}
+        KIND_VERSION: ${{ inputs.kind-version }}
+        KUBECTL_VERSION: ${{ inputs.kubectl-version }}
+        HELM_VERSION: ${{ inputs.helm-version }}
+        KUSTOMIZE_VERSION: ${{ inputs.kustomize-version }}
+        INSTALL_DIR: ${{ inputs.install-dir }}
+        ENABLE_CACHE: ${{ inputs.enable-cache }}
+      run: |
+        set -euo pipefail
+        bash "${ACTION_PATH}/scripts/install.sh" resolve
+
+    - name: Cache CLI tools
+      if: inputs.enable-cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.resolve.outputs.bin-dir }}
+        key: ${{ steps.resolve.outputs.cache-key }}
+
+    - name: Install requested CLI tools
+      id: install
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        TOOLS: ${{ inputs.tools }}
+        KIND_VERSION: ${{ inputs.kind-version }}
+        KUBECTL_VERSION: ${{ inputs.kubectl-version }}
+        HELM_VERSION: ${{ inputs.helm-version }}
+        KUSTOMIZE_VERSION: ${{ inputs.kustomize-version }}
+        INSTALL_DIR: ${{ steps.resolve.outputs.bin-dir }}
+        ENABLE_CACHE: ${{ inputs.enable-cache }}
+      run: |
+        set -euo pipefail
+        bash "${ACTION_PATH}/scripts/install.sh" install
