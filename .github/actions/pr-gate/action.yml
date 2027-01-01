@@ -187,15 +187,18 @@ runs:
         EOF
         )"
 
-        issue_number="$(jq --arg repo "${GH_REPO}" -r '
-          [.closingIssuesReferences[]
+        issue_numbers=()
+        while IFS= read -r num; do
+          [[ -n "${num}" ]] && issue_numbers+=("${num}")
+        done < <(jq --arg repo "${GH_REPO}" -r '
+          [(.closingIssuesReferences // [])[]
           | select(
               ((.repository.owner.login + "/" + .repository.name) | ascii_downcase)
               == ($repo | ascii_downcase)
             )
-          | .number][0] // empty' <<<"${pr_json}")"
+          | .number] | unique[]' <<<"${pr_json}")
 
-        if [[ -z "${issue_number}" ]]; then
+        if [[ "${#issue_numbers[@]}" -eq 0 ]]; then
           printf '::error::No issue reference found for PR #%s. Add a same-repository closing reference (e.g., '\''Fixes #123'\'') on its own line in the PR description.\n' "${PR_NUMBER}"
           if ! ensure_current_pr; then
             exit 0
@@ -205,17 +208,26 @@ runs:
           exit 1
         fi
 
-        echo "Issue reference found: #${issue_number}"
+        admitted_issue=""
+        for issue_number in "${issue_numbers[@]}"; do
+          echo "Checking linked issue #${issue_number}"
+          issue_admitted="$(gh issue view "${issue_number}" --repo "${GH_REPO}" --json labels |
+              jq --arg label "${ADMISSION_LABEL}" -r 'any(.labels[]; .name == $label)')"
+          if [[ "${issue_admitted}" == "true" ]]; then
+            admitted_issue="${issue_number}"
+            break
+          fi
+        done
 
-        issue_admitted="$(gh issue view "${issue_number}" --repo "${GH_REPO}" --json labels |
-            jq --arg label "${ADMISSION_LABEL}" -r 'any(.labels[]; .name == $label)')"
-        if [[ "${issue_admitted}" == "true" ]]; then
+        if [[ -n "${admitted_issue}" ]]; then
           if ! ensure_current_pr; then
             exit 0
           fi
-          echo "::notice::Issue #${issue_number} has the '${ADMISSION_LABEL}' label; keeping PR #${PR_NUMBER} open."
+          echo "::notice::Issue #${admitted_issue} has the '${ADMISSION_LABEL}' label; keeping PR #${PR_NUMBER} open."
         else
-          echo "::error::Issue #${issue_number} does not contain the '${ADMISSION_LABEL}' label on it."
+          checked_list="$(printf '#%s, ' "${issue_numbers[@]}")"
+          checked_list="${checked_list%, }"
+          echo "::error::None of the linked issues (${checked_list}) contain the '${ADMISSION_LABEL}' label."
           if ! ensure_current_pr; then
             exit 0
           fi

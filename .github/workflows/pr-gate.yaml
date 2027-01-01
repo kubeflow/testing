@@ -45,13 +45,14 @@ jobs:
               return;
             }
             const headRepo = run.head_repository;
-            if (!headRepo?.owner?.login || !run.head_branch || !run.head_sha) {
+            if (!headRepo?.owner?.login || !run.head_branch) {
               core.notice('Workflow run has incomplete PR head metadata; skipping.');
               return;
             }
 
             // Fork PRs have an empty workflow_run.pull_requests array. Resolve by
-            // trusted head repo/branch metadata and bind it to the triggering SHA.
+            // trusted head repo/branch metadata (do not require head_sha equality,
+            // since a rapid follow-up push can advance the PR head before resolution).
             const candidates = await github.paginate(github.rest.pulls.list, {
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -59,9 +60,7 @@ jobs:
               head: `${headRepo.owner.login}:${run.head_branch}`,
               per_page: 100,
             });
-            const matches = candidates.filter(pr =>
-              pr.head.sha === run.head_sha &&
-              pr.head.repo?.id === headRepo.id);
+            const matches = candidates.filter(pr => pr.head.repo?.id === headRepo.id);
             if (matches.length !== 1) {
               core.notice(`Expected one open PR for workflow head; found ${matches.length}. Skipping.`);
               return;
