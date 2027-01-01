@@ -145,6 +145,50 @@ jobs:
     uses: kubeflow/testing/.github/workflows/gh-workflow-approve.yaml@<commit-sha>
 ```
 
+### gh-workflow-stale
+
+Marks issues and pull requests without recent activity with the `lifecycle/stale` label, and closes
+them if they stay inactive. The messages and the label are shared, while each calling repository
+keeps its own schedule and policy.
+
+Add this workflow to the calling repository as `.github/workflows/gh-workflow-stale.yaml`:
+
+```yaml
+name: Mark stale issues and pull requests
+
+permissions:
+  actions: write # lets actions/stale update its saved progress between runs
+  issues: write
+  pull-requests: write
+
+on:
+  schedule:
+    - cron: "0 */5 * * *"
+
+jobs:
+  stale:
+    uses: kubeflow/testing/.github/workflows/gh-workflow-stale.yaml@<commit-sha>
+    # Optional: override the default policy. Omitted inputs keep their defaults.
+    with:
+      days-before-stale: 60
+      exempt-issue-labels: lifecycle/frozen,good first issue
+      exempt-all-milestones: true
+```
+
+The called workflow cannot elevate its permissions beyond those granted by the caller, so the calling
+workflow must grant all three.
+
+| Input                   | Type    | Default            | Description                                              |
+| ----------------------- | ------- | ------------------ | -------------------------------------------------------- |
+| `days-before-stale`     | number  | `90`               | Days without activity before marking as stale            |
+| `days-before-close`     | number  | `20`               | Days without activity before closing once stale          |
+| `exempt-issue-labels`   | string  | `lifecycle/frozen` | Comma-separated labels that exempt an issue              |
+| `exempt-pr-labels`      | string  | `lifecycle/frozen` | Comma-separated labels that exempt a pull request        |
+| `exempt-all-milestones` | boolean | `false`            | Exempt every issue and pull request that has a milestone |
+
+Overriding `exempt-issue-labels` or `exempt-pr-labels` replaces the default instead of adding to it.
+Include `lifecycle/frozen` in the override to retain that exemption.
+
 ## Contributing
 
 We welcome contributions to enhance support for common Kubeflow infrastructure! Please see our
