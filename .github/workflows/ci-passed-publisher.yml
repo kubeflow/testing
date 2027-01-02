@@ -12,133 +12,117 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-name: CI Passed Publisher (Reusable Workflow)
+name: CI Passed Publisher
 
 on:
   workflow_call:
-    inputs:
-      inventory_path:
-        description: 'Path to CI workflow inventory JSON in the calling repository (optional, will be generated if not provided)'
-        required: false
-        type: string
-        default: '.github/resources/ci-workflow-inventory.json'
-      base_branch:
-        description: 'Base branch name for PR checks'
-        required: false
-        type: string
-        default: 'master'
-      eligible_authors:
-        description: 'Comma-separated list of bot authors eligible for ci-passed publishing (e.g., dependabot[bot],renovate[bot])'
-        required: false
-        type: string
-        default: 'dependabot[bot]'
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["*"]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: read
+  statuses: write
 
 jobs:
-  ci-passed-publisher:
+  ci-passed:
     name: Publish CI Passed Status
     runs-on: ubuntu-latest
     
-    # Only run on open pull requests (not on workflow_dispatch or other events)
-    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
-    
-    permissions:
-      contents: read
-      pull-requests: read
-      statuses: write  # Required to publish ci-passed status
-    
     steps:
-      - name: Checkout testing repository (scripts)
-        uses: actions/checkout@v4
-        with:
-          repository: kubeflow/testing
-          path: testing
-          ref: master
-      
-      - name: Checkout calling repository (workflow inventory)
-        uses: actions/checkout@v4
-        with:
-          path: repo
-          fetch-depth: 0  # Need full history for base comparison
-      
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: testing/scripts/ci-passed/package.json
-      
-      - name: Install Node.js dependencies
+      - name: Get PR details
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cd testing/scripts/ci-passed
-          npm ci
-      
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      
-      - name: Install Python dependencies
-        run: |
-          cd testing/tests/ci-passed
-          pip install -r requirements.txt
-      
-      - name: Check if inventory exists
-        id: check_inventory
-        run: |
-          if [ -f "repo/${{ inputs.inventory_path }}" ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Found CI workflow inventory at ${{ inputs.inventory_path }}"
+          # Determine PR number and SHA based on trigger
+          if [[ "${{ github.event_name }}" == "workflow_run" ]]; then
+            PR_NUMBER="${{ github.event.workflow_run.pull_requests[0].number }}"
+            HEAD_SHA="${{ github.event.workflow_run.head_sha }}"
           else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "No inventory found at ${{ inputs.inventory_path }}, will generate one"
+            PR_NUMBER="${{ github.event.pull_request.number }}"
+            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          fi
+          
+          # Skip if no PR
+          if [[ -z "$PR_NUMBER" ]]; then
+            echo "No PR found, skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          
+          # Get PR author
+          AUTHOR=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json author --jq '.author.login')
+          
+          # Only process dependabot[bot] PRs
+          if [[ "$AUTHOR" != "dependabot[bot]" ]]; then
+            echo "PR author is $AUTHOR, not dependabot[bot], skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+      
+      - name: Check workflow runs
+        if: steps.pr.outputs.skip == 'false'
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          HEAD_SHA="${{ steps.pr.outputs.head_sha }}"
+          
+          # Get all workflow runs for this commit
+          RUNS=$(gh api \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "/repos/${{ github.repository }}/actions/runs?head_sha=$HEAD_SHA&event=pull_request" \
+            --jq '.workflow_runs')
+          
+          # Count total runs
+          TOTAL=$(echo "$RUNS" | jq 'length')
+          
+          if [[ "$TOTAL" -eq 0 ]]; then
+            echo "No pull_request workflow runs found for commit $HEAD_SHA"
+            echo "state=pending" >> "$GITHUB_OUTPUT"
+            echo "description=No pull_request workflow runs found yet" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          
+          # Check if all runs passed or were skipped
+          FAILED=$(echo "$RUNS" | jq '[.[] | select(.conclusion != "success" and .conclusion != "skipped")] | length')
+          PENDING=$(echo "$RUNS" | jq '[.[] | select(.status != "completed")] | length')
+          
+          if [[ "$PENDING" -gt 0 ]]; then
+            echo "state=pending" >> "$GITHUB_OUTPUT"
+            echo "description=Waiting for $PENDING workflow run(s) to complete" >> "$GITHUB_OUTPUT"
+          elif [[ "$FAILED" -gt 0 ]]; then
+            echo "state=failure" >> "$GITHUB_OUTPUT"
+            echo "description=$FAILED workflow run(s) failed" >> "$GITHUB_OUTPUT"
+          else
+            echo "state=success" >> "$GITHUB_OUTPUT"
+            echo "description=All $TOTAL workflow run(s) passed or were skipped" >> "$GITHUB_OUTPUT"
           fi
       
-      - name: Generate CI workflow inventory
-        if: steps.check_inventory.outputs.exists == 'false'
-        run: |
-          cd testing/tests/ci-passed
-          python generate_ci_workflow_inventory.py \
-            --repo-path "$GITHUB_WORKSPACE/repo" \
-            --workflows-dir ".github/workflows" \
-            --output "$GITHUB_WORKSPACE/inventory.json"
-          echo "Generated inventory:"
-          cat "$GITHUB_WORKSPACE/inventory.json" | head -20
+      - name: Publish ci-passed status
+        if: steps.pr.outputs.skip == 'false'
         env:
-          PYTHONPATH: ${{ github.workspace }}/testing/tests/ci-passed
-      
-      - name: Use provided inventory
-        if: steps.check_inventory.outputs.exists == 'true'
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp "repo/${{ inputs.inventory_path }}" "$GITHUB_WORKSPACE/inventory.json"
-          echo "Using existing inventory:"
-          cat "$GITHUB_WORKSPACE/inventory.json" | head -20
-      
-      - name: Run CI passed check
-        id: ci_check
-        run: |
-          cd testing/scripts/ci-passed
-          node ci_passed.js
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
-          GITHUB_REF: ${{ github.event.pull_request.head.ref }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref || inputs.base_branch }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          INVENTORY_PATH: ${{ github.workspace }}/inventory.json
-          ELIGIBLE_AUTHORS: ${{ inputs.eligible_authors }}
-          REPO_PATH: ${{ github.workspace }}/repo
-      
-      - name: Summary
-        if: always()
-        run: |
-          if [ "${{ steps.ci_check.outcome }}" == "success" ]; then
-            echo "CI Passed check completed successfully"
-            echo "All required workflows have passed for this PR."
-          elif [ "${{ steps.ci_check.outcome }}" == "failure" ]; then
-            echo "CI Passed check failed"
-            echo "Some required workflows have not completed or failed."
-          else
-            echo "CI Passed check status: ${{ steps.ci_check.outcome }}"
-          fi
+          HEAD_SHA="${{ steps.pr.outputs.head_sha }}"
+          STATE="${{ steps.check.outputs.state }}"
+          DESCRIPTION="${{ steps.check.outputs.description }}"
+          
+          gh api \
+            --method POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "/repos/${{ github.repository }}/statuses/$HEAD_SHA" \
+            -f "state=$STATE" \
+            -f "context=ci-passed" \
+            -f "description=$DESCRIPTION" \
+            -f "target_url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
