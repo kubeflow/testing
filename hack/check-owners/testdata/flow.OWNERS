@@ -1,0 +1,3 @@
+approvers: [First, "Guest", # noqa(kubeflow-hub-team)
+  Last, Visitor # noqa(other-team)
+] # noqa(kubeflow-hub-team)

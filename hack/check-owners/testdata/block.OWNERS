@@ -1,0 +1,8 @@
+approvers:
+  - Alice
+  - Guest # noqa(kubeflow-hub-team)
+  - Visitor # noqa(other-team)
+reviewers:
+  - Reviewer
+emeritus_approvers:
+  - Retired

@@ -1,0 +1,153 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+name: Check OWNERS action integration
+
+on:
+  pull_request:
+    paths:
+      - '.github/actions/check-owners/**'
+      - '.github/workflows/check-owners-integration.yaml'
+      - 'hack/check-owners/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      YQ_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Prepare fresh fixtures and isolate transport
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir .tools
+          echo 'created=true' >> "$GITHUB_OUTPUT"
+          # Download once. The action checks the native SHA-256 and version
+          # before our offline test suites may execute this fixture.
+          curl -q --fail --silent --show-error --location --max-redirs 5 \
+            --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 60 \
+            --output .tools/yq "https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_$YQ_ARCH"
+          printf 'approvers: [Alice]\n' > .tools/valid
+          printf 'approvers: null\n' > .tools/invalid
+          printf 'approvers: [Visitor]\n' > '.tools/::warning::a%, b'
+          echo "$GITHUB_WORKSPACE/.github/actions/check-owners/ci" >> "$GITHUB_PATH"
+
+      - name: Confirm the offline transport is active
+        shell: bash
+        run: test "$(command -v curl)" = "$GITHUB_WORKSPACE/.github/actions/check-owners/ci/curl"
+
+      - name: Validate a member
+        id: member
+        uses: ./.github/actions/check-owners
+        with:
+          owners-file: .tools/valid
+          team: kubeflow-hub-team
+
+      - name: Warn for the same missing user in two files
+        id: advisory
+        uses: ./.github/actions/check-owners
+        with:
+          owners-file: |
+            hack/check-owners/testdata/block.OWNERS
+            .tools/::warning::a%, b
+          team: kubeflow-hub-team
+
+      # Only the negative tests tolerate failure so we can assert the
+      # original outcome and distinguish validation from setup failures.
+      - name: Reject invalid OWNERS
+        id: invalid
+        continue-on-error: true
+        uses: ./.github/actions/check-owners
+        with:
+          owners-file: .tools/invalid
+          team: kubeflow-hub-team
+
+      - name: Reject invalid ACL response
+        id: blocked
+        continue-on-error: true
+        uses: ./.github/actions/check-owners
+        env:
+          INVALID_ACL: 'true'
+        with:
+          owners-file: .tools/valid
+          team: kubeflow-hub-team
+
+      - name: Verify outcomes and mapped outputs
+        shell: bash
+        env:
+          MEMBER: ${{ steps.member.outcome }} ${{ steps.member.outputs.result }} ${{ steps.member.outputs.validator-exit-code }}
+          ADVISORY: ${{ steps.advisory.outcome }} ${{ steps.advisory.outputs.result }} ${{ steps.advisory.outputs.validator-exit-code }}
+          COUNTS: ${{ steps.advisory.outputs.files-checked }} ${{ steps.advisory.outputs.files-with-mismatches }} ${{ steps.advisory.outputs.missing-count }}
+          MISSING: ${{ steps.advisory.outputs.missing-approvers }}
+          INVALID: ${{ steps.invalid.outcome }} ${{ steps.invalid.outputs.result }} ${{ steps.invalid.outputs.validator-exit-code }}
+          BLOCKED: ${{ steps.blocked.outcome }} ${{ steps.blocked.outputs.result }} ${{ steps.blocked.outputs.validator-exit-code }}
+        run: |
+          set -euo pipefail
+          [[ "$MEMBER" == 'success pass 0' ]]
+          [[ "$ADVISORY" == 'success mismatch 1' && "$COUNTS" == '2 2 2' ]]
+          [[ "$MISSING" == '[{"file":"hack/check-owners/testdata/block.OWNERS","approvers":["Visitor"]},{"file":".tools/::warning::a%, b","approvers":["Visitor"]}]' ]]
+          [[ "$INVALID" == 'failure invalid 2' && "$BLOCKED" == 'failure blocked 3' ]]
+
+      - name: Run validator regressions with the verified native yq
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The successful member step verified a copy of this fixture.
+          chmod 700 .tools/yq
+          export PATH="$GITHUB_WORKSPACE/.tools:$PATH"
+          [[ "$(command -v yq)" == "$GITHUB_WORKSPACE/.tools/yq" ]]
+          # The suite exports its own fake curl. Keep the offline shim as a fallback.
+          [[ "$(command -v curl)" == "$GITHUB_WORKSPACE/.github/actions/check-owners/ci/curl" ]]
+          hack/check-owners/check-owners_test.sh
+
+      - name: Exercise report, separate consumer checkout and annotation safety
+        shell: bash
+        run: |
+          set -euo pipefail
+          hack/check-owners/report_test.sh
+          .github/actions/check-owners/action_test.sh
+
+      - name: Check action cleanup
+        if: always()
+        shell: bash
+        env:
+          FIXTURES_CREATED: ${{ steps.prepare.outputs.created }}
+        run: |
+          shopt -s nullglob
+          leftovers=("$RUNNER_TEMP"/check-owners.* .tools/owners-{action,report}.*)
+          if [[ "$FIXTURES_CREATED" == true ]]; then
+            rm -f -- .tools/yq .tools/valid .tools/invalid '.tools/::warning::a%, b'
+            rmdir .tools
+          fi
+          (( ${#leftovers[@]} == 0 ))
