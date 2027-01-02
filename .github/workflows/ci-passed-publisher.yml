@@ -1,0 +1,128 @@
+# Copyright 2026 The Kubeflow Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: CI Passed Publisher
+
+on:
+  workflow_call:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["*"]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  ci-passed:
+    name: Publish CI Passed Status
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Get PR details
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Determine PR number and SHA based on trigger
+          if [[ "${{ github.event_name }}" == "workflow_run" ]]; then
+            PR_NUMBER="${{ github.event.workflow_run.pull_requests[0].number }}"
+            HEAD_SHA="${{ github.event.workflow_run.head_sha }}"
+          else
+            PR_NUMBER="${{ github.event.pull_request.number }}"
+            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          fi
+          
+          # Skip if no PR
+          if [[ -z "$PR_NUMBER" ]]; then
+            echo "No PR found, skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          
+          # Get PR author
+          AUTHOR=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json author --jq '.author.login')
+          
+          # Only process dependabot[bot] PRs
+          if [[ "$AUTHOR" != "dependabot[bot]" ]]; then
+            echo "PR author is $AUTHOR, not dependabot[bot], skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+      
+      - name: Check workflow runs
+        if: steps.pr.outputs.skip == 'false'
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          HEAD_SHA="${{ steps.pr.outputs.head_sha }}"
+          
+          # Get all workflow runs for this commit
+          RUNS=$(gh api \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "/repos/${{ github.repository }}/actions/runs?head_sha=$HEAD_SHA&event=pull_request" \
+            --jq '.workflow_runs')
+          
+          # Count total runs
+          TOTAL=$(echo "$RUNS" | jq 'length')
+          
+          if [[ "$TOTAL" -eq 0 ]]; then
+            echo "No pull_request workflow runs found for commit $HEAD_SHA"
+            echo "state=pending" >> "$GITHUB_OUTPUT"
+            echo "description=No pull_request workflow runs found yet" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          
+          # Check if all runs passed or were skipped
+          FAILED=$(echo "$RUNS" | jq '[.[] | select(.conclusion != "success" and .conclusion != "skipped")] | length')
+          PENDING=$(echo "$RUNS" | jq '[.[] | select(.status != "completed")] | length')
+          
+          if [[ "$PENDING" -gt 0 ]]; then
+            echo "state=pending" >> "$GITHUB_OUTPUT"
+            echo "description=Waiting for $PENDING workflow run(s) to complete" >> "$GITHUB_OUTPUT"
+          elif [[ "$FAILED" -gt 0 ]]; then
+            echo "state=failure" >> "$GITHUB_OUTPUT"
+            echo "description=$FAILED workflow run(s) failed" >> "$GITHUB_OUTPUT"
+          else
+            echo "state=success" >> "$GITHUB_OUTPUT"
+            echo "description=All $TOTAL workflow run(s) passed or were skipped" >> "$GITHUB_OUTPUT"
+          fi
+      
+      - name: Publish ci-passed status
+        if: steps.pr.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          HEAD_SHA="${{ steps.pr.outputs.head_sha }}"
+          STATE="${{ steps.check.outputs.state }}"
+          DESCRIPTION="${{ steps.check.outputs.description }}"
+          
+          gh api \
+            --method POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "/repos/${{ github.repository }}/statuses/$HEAD_SHA" \
+            -f "state=$STATE" \
+            -f "context=ci-passed" \
+            -f "description=$DESCRIPTION" \
+            -f "target_url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
